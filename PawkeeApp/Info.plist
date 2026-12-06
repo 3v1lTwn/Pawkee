@@ -22,6 +22,10 @@
 	<string>1</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pawkee imports your 4x3 pet sprite sheet locally on-device with zero network uploads.</string>
 	<key>UIApplicationSceneManifest</key>

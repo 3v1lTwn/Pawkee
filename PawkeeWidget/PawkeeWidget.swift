@@ -1,3 +1,4 @@
+import ImageIO
 import PawkeeCore
 import SwiftUI
 import WidgetKit
@@ -8,19 +9,36 @@ import ActivityKit
 struct PawkeeTimelineEntry: TimelineEntry {
     let date: Date
     let snapshot: PawkeeWidgetSnapshot
+    let petImage: CGImage?
+}
+
+enum WidgetPetImageLoader {
+    static func loadIdleImage(fileName: String?) -> CGImage? {
+        guard let fileName else { return nil }
+        let storage = PetStorage()
+        let url = storage.imagesDirectory.appendingPathComponent(fileName)
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 220
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
 }
 
 struct PawkeeTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> PawkeeTimelineEntry {
-        PawkeeTimelineEntry(date: Date(), snapshot: PawkeeWidgetSnapshot())
+        PawkeeTimelineEntry(date: Date(), snapshot: PawkeeWidgetSnapshot(), petImage: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (PawkeeTimelineEntry) -> Void) {
-        completion(PawkeeTimelineEntry(date: Date(), snapshot: PawkeeWidgetSnapshot.load()))
+        let snap = PawkeeWidgetSnapshot.load()
+        completion(PawkeeTimelineEntry(date: Date(), snapshot: snap, petImage: WidgetPetImageLoader.loadIdleImage(fileName: snap.idlePoseFileName)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<PawkeeTimelineEntry>) -> Void) {
-        let entry = PawkeeTimelineEntry(date: Date(), snapshot: PawkeeWidgetSnapshot.load())
+        let snap = PawkeeWidgetSnapshot.load()
+        let entry = PawkeeTimelineEntry(date: Date(), snapshot: snap, petImage: WidgetPetImageLoader.loadIdleImage(fileName: snap.idlePoseFileName))
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -34,27 +52,69 @@ struct PawkeeHomeWidgetView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.10, green: 0.13, blue: 0.24),
-                    Color(red: 0.20, green: 0.17, blue: 0.34)
+                    Color(red: 0.14, green: 0.12, blue: 0.24),
+                    Color(red: 0.26, green: 0.18, blue: 0.30)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
-            VStack(spacing: 6) {
-                Text(entry.snapshot.emoji)
-                    .font(.system(size: family == .systemSmall ? 34 : 40))
-                Text(entry.snapshot.petName)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Text(entry.snapshot.statusText)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(1)
+            // Cozy wooden shelf strip at bottom
+            VStack {
+                Spacer()
+                Rectangle()
+                    .fill(Color(red: 0.52, green: 0.34, blue: 0.20).opacity(0.65))
+                    .frame(height: 18)
             }
-            .padding(10)
+
+            if family == .systemMedium {
+                HStack(spacing: 14) {
+                    petAvatar(size: 86)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Text(entry.snapshot.emoji)
+                            Text(entry.snapshot.petName)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                        }
+                        Text(entry.snapshot.statusText)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.82))
+                        Text("Tap to play or float on screen")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+            } else {
+                VStack(spacing: 4) {
+                    petAvatar(size: 74)
+                    Text(entry.snapshot.petName)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text(entry.snapshot.statusText)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.78))
+                        .lineLimit(1)
+                }
+                .padding(8)
+            }
         }
         .containerBackground(.clear, for: .widget)
+    }
+
+    @ViewBuilder
+    private func petAvatar(size: CGFloat) -> some View {
+        if let cg = entry.petImage {
+            Image(decorative: cg, scale: 1.0)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+        } else {
+            Text(entry.snapshot.emoji)
+                .font(.system(size: size * 0.55))
+        }
     }
 }
 
@@ -66,7 +126,7 @@ struct PawkeeHomeWidget: Widget {
             PawkeeHomeWidgetView(entry: entry)
         }
         .configurationDisplayName("Pawkee Companion")
-        .description("Keep your real pet right on your Home Screen or Lock Screen.")
+        .description("Keep your real pet right on your Home Screen.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -75,7 +135,6 @@ struct PawkeeHomeWidget: Widget {
 struct PawkeeLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PawkeeActivityAttributes.self) { context in
-            // Lock Screen / Banner Live Activity
             HStack(spacing: 12) {
                 Text(context.state.emoji)
                     .font(.title)
@@ -85,7 +144,7 @@ struct PawkeeLiveActivityWidget: Widget {
                         .foregroundStyle(.white)
                     Text(context.state.statusText)
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(.white.opacity(0.82))
                 }
                 Spacer()
                 Text(context.state.mood)
@@ -96,7 +155,7 @@ struct PawkeeLiveActivityWidget: Widget {
                     .foregroundStyle(.white)
             }
             .padding(14)
-            .activityBackgroundTint(Color(red: 0.12, green: 0.14, blue: 0.24))
+            .activityBackgroundTint(Color(red: 0.14, green: 0.13, blue: 0.24))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {

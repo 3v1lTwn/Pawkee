@@ -1,8 +1,24 @@
 import PawkeeCore
+import PhotosUI
 import SwiftUI
 #if os(iOS)
 import UIKit
 #endif
+
+enum RoomTheme: String, CaseIterable, Identifiable {
+    case cozyLoft = "Cozy Loft"
+    case midnight = "Midnight"
+    case sunnyPark = "Sunny Park"
+
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .cozyLoft: return "lamp.floor.fill"
+        case .midnight: return "moon.stars.fill"
+        case .sunnyPark: return "sun.max.fill"
+        }
+    }
+}
 
 @MainActor
 @Observable
@@ -12,6 +28,8 @@ final class PlaygroundSimulation {
     var particles: [FloatingParticle] = []
     var isPaused = false
     var liveActivityEnabled = false
+    var statusLabel = "Exploring"
+    var statusEmoji = "🐾"
 
     private var petting = PettingDetector()
     private var lastTick: Date?
@@ -55,10 +73,10 @@ final class PlaygroundSimulation {
         engine.screenBounds = rect
         activeToy?.screenBounds = rect
 
-        // Cozy floating shelves for Living Mode climbing & perching!
-        let shelfW = min(size.width * 0.48, 220)
-        let leftShelf = CGRect(x: 20, y: size.height * 0.30, width: shelfW, height: 22)
-        let rightShelf = CGRect(x: max(20, size.width - shelfW - 20), y: size.height * 0.54, width: shelfW, height: 22)
+        // Two staggered cozy wooden shelves for Living Mode leaping & climbing
+        let shelfW = min(size.width * 0.46, 210)
+        let leftShelf = CGRect(x: 18, y: size.height * 0.27, width: shelfW, height: 20)
+        let rightShelf = CGRect(x: max(18, size.width - shelfW - 18), y: size.height * 0.50, width: shelfW, height: 20)
         let shelves = [leftShelf, rightShelf]
         engine.perchSurfaces = shelves
         activeToy?.perchSurfaces = shelves
@@ -147,9 +165,16 @@ final class PlaygroundSimulation {
         if engine.state != lastSyncedState {
             lastSyncedState = engine.state
             let (mood, status, emoji) = statusTuple(for: engine.state)
+            statusLabel = status
+            statusEmoji = emoji
             store.syncWidgetSnapshot(status: status, emoji: emoji)
             if liveActivityEnabled {
-                LiveActivityManager.shared.update(mood: mood, statusText: status, emoji: emoji, energy: engine.state == .sleeping ? 0.45 : 0.92)
+                LiveActivityManager.shared.update(
+                    mood: mood,
+                    statusText: status,
+                    emoji: emoji,
+                    energy: engine.state == .sleeping ? 0.45 : 0.92
+                )
             }
         }
     }
@@ -160,8 +185,8 @@ final class PlaygroundSimulation {
 
         if !isDraggingToy && !isDraggingPet {
             if var toy = activeToy, toy.isActive {
-                let d = toy.size + 24
-                let r = CGRect(x: toy.position.x - 12, y: toy.position.y - 12, width: d, height: d)
+                let d = toy.size + 28
+                let r = CGRect(x: toy.position.x - 14, y: toy.position.y - 14, width: d, height: d)
                 if r.contains(phys) {
                     isDraggingToy = true
                     lastTouchTime = now
@@ -249,12 +274,12 @@ final class PlaygroundSimulation {
 
     private func statusTuple(for state: PetState) -> (String, String, String) {
         switch state {
-        case .sleeping: return ("Sleepy", "Taking a cozy nap", "💤")
-        case .eating: return ("Yummy", "Enjoying a treat", "🦴")
+        case .sleeping: return ("Sleepy", "Cozy nap", "💤")
+        case .eating: return ("Yummy", "Eating treat", "🦴")
         case .happy: return ("Joyful", "Feeling loved!", "❤️")
-        case .chasingCursor: return ("Playful", "Chasing the ball", "🎾")
-        case .climbing: return ("Curious", "Climbing shelves", "🐾")
-        case .walking: return ("Exploring", "Wandering around", "🐾")
+        case .chasingCursor: return ("Playful", "Chasing ball", "🎾")
+        case .climbing: return ("Curious", "Climbing", "🐾")
+        case .walking: return ("Exploring", "Roaming", "🐾")
         default: return ("Chill", "Hanging out", "🐾")
         }
     }
@@ -276,13 +301,29 @@ final class PlaygroundSimulation {
 struct PlaygroundView: View {
     @Environment(PawkeeStore.self) private var store
     @State private var sim = PlaygroundSimulation()
+    @State private var theme: RoomTheme = .cozyLoft
+    @State private var wallpaperItem: PhotosPickerItem?
+    @State private var customWallpaper: Image?
+    @StateObject private var pipManager = FloatingPiPManager.shared
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
+            // Optional user wallpaper behind the interactive canvas
+            if let customWallpaper {
+                customWallpaper
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+                    .overlay(Color.black.opacity(0.18))
+            }
+
             GeometryReader { geo in
                 TimelineView(.animation) { timeline in
                     Canvas { ctx, size in
-                        drawRoomBackdrop(in: &ctx, size: size, shelves: sim.engine.perchSurfaces)
+                        if customWallpaper == nil {
+                            drawRoomBackdrop(in: &ctx, size: size, theme: theme)
+                        }
+                        drawShelves(in: &ctx, size: size, shelves: sim.engine.perchSurfaces, theme: theme)
 
                         if let toy = sim.activeToy, toy.isActive {
                             PawkeeRenderer.drawToy(in: &ctx, toy: toy, viewHeight: size.height)
@@ -292,10 +333,10 @@ struct PlaygroundView: View {
 
                         for p in sim.particles {
                             let prog = min(1, p.age / p.maxAge)
-                            let py = size.height - p.y - CGFloat(prog * 48)
+                            let py = size.height - p.y - CGFloat(prog * 52)
                             var pCtx = ctx
                             pCtx.opacity = max(0, 1 - prog)
-                            pCtx.draw(Text(p.symbol).font(.system(size: 22)), at: CGPoint(x: p.x, y: py))
+                            pCtx.draw(Text(p.symbol).font(.system(size: 24)), at: CGPoint(x: p.x, y: py))
                         }
                     }
                     .onChange(of: timeline.date) { _, newDate in
@@ -326,37 +367,327 @@ struct PlaygroundView: View {
                     sim.applySettings(newSettings)
                 }
             }
+            .ignoresSafeArea(edges: .top)
 
-            controlBar
+            // Floating HUD Overlay (Top Status + Bottom Glass Dock)
+            VStack {
+                topHudBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+
+                Spacer()
+
+                bottomGlassDock
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+            }
+        }
+        .onChange(of: wallpaperItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    #if os(iOS)
+                    if let uiImg = UIImage(data: data) {
+                        customWallpaper = Image(uiImage: uiImg)
+                    }
+                    #elseif os(macOS)
+                    if let nsImg = NSImage(data: data) {
+                        customWallpaper = Image(nsImage: nsImg)
+                    }
+                    #endif
+                }
+                wallpaperItem = nil
+            }
         }
     }
 
-    private func drawRoomBackdrop(in ctx: inout GraphicsContext, size: CGSize, shelves: [CGRect]) {
-        let bg = Path(CGRect(origin: .zero, size: size))
-        ctx.fill(
-            bg,
-            with: .linearGradient(
-                Gradient(colors: [
-                    Color(red: 0.08, green: 0.10, blue: 0.18),
-                    Color(red: 0.13, green: 0.13, blue: 0.25),
-                    Color(red: 0.18, green: 0.15, blue: 0.28)
-                ]),
-                startPoint: .zero,
-                endPoint: CGPoint(x: size.width, y: size.height)
+    private var topHudBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text(sim.statusEmoji)
+                Text(store.selectedProfile.name)
+                    .font(.subheadline.weight(.bold))
+                Text("·")
+                    .foregroundStyle(.secondary)
+                Text(sim.statusLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.ultraThinMaterial, in: Capsule())
+
+            Spacer()
+
+            // Cycle Room Theme
+            Button {
+                customWallpaper = nil
+                let all = RoomTheme.allCases
+                if let idx = all.firstIndex(of: theme) {
+                    theme = all[(idx + 1) % all.count]
+                }
+            } label: {
+                Image(systemName: theme.icon)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            // Custom Wallpaper Picker (e.g. your iPhone Home Screen screenshot or photo!)
+            PhotosPicker(selection: $wallpaperItem, matching: .images) {
+                Image(systemName: "photo.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+
+            #if os(iOS)
+            // Float Pet on Home Screen & Other Apps via Picture-in-Picture!
+            Button {
+                pipManager.toggle(profile: store.selectedProfile, store: store)
+            } label: {
+                Image(systemName: pipManager.isFloating ? "pip.exit" : "pip.enter")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(pipManager.isFloating ? .white : .primary)
+                    .frame(width: 34, height: 34)
+                    .background(pipManager.isFloating ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Float over Home Screen")
+            #endif
+        }
+    }
+
+    private var bottomGlassDock: some View {
+        HStack(spacing: 8) {
+            dockButton(title: "Ball", icon: "tennisball.fill", tint: .green, prominent: true) {
+                sim.spawnToy(.ball)
+            }
+
+            dockButton(title: "Treat", icon: "heart.fill", tint: .orange, prominent: false) {
+                sim.spawnToy(.treat)
+            }
+
+            dockButton(
+                title: sim.engine.state == .sleeping ? "Wake" : "Nap",
+                icon: "moon.zzz.fill",
+                tint: .indigo,
+                prominent: false
+            ) {
+                sim.toggleSleep()
+            }
+
+            Button {
+                sim.isPaused.toggle()
+            } label: {
+                Image(systemName: sim.isPaused ? "play.fill" : "pause.fill")
+                    .font(.subheadline.weight(.bold))
+                    .frame(width: 38, height: 38)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            #if os(iOS)
+            Button {
+                sim.toggleLiveActivity(for: store.selectedProfile)
+            } label: {
+                Image(systemName: sim.liveActivityEnabled ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(sim.liveActivityEnabled ? Color.purple : Color.blue, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dynamic Island")
+            #endif
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+    }
+
+    private func dockButton(title: String, icon: String, tint: Color, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(prominent ? .white : .primary)
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(
+                prominent ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(.white.opacity(0.14)),
+                in: Capsule()
             )
-        )
+        }
+        .buttonStyle(.plain)
+    }
 
-        // Cozy floor strip
-        let floorRect = CGRect(x: 0, y: size.height - 10, width: size.width, height: 10)
-        ctx.fill(Path(floorRect), with: .color(.white.opacity(0.08)))
+    private func drawRoomBackdrop(in ctx: inout GraphicsContext, size: CGSize, theme: RoomTheme) {
+        let full = Path(CGRect(origin: .zero, size: size))
+        switch theme {
+        case .cozyLoft:
+            // Warm twilight cozy apartment wall
+            ctx.fill(
+                full,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.16, green: 0.13, blue: 0.22),
+                        Color(red: 0.24, green: 0.18, blue: 0.26),
+                        Color(red: 0.30, green: 0.21, blue: 0.24)
+                    ]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: size.width, y: size.height)
+                )
+            )
+            // Soft sunlit window arch in background
+            let winW = min(size.width * 0.46, 200)
+            let winH = min(size.height * 0.28, 220)
+            let winRect = CGRect(x: size.width * 0.5 - winW * 0.5, y: size.height * 0.14, width: winW, height: winH)
+            let winPath = Path(roundedRect: winRect, cornerRadius: winW * 0.5)
+            ctx.fill(
+                winPath,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.99, green: 0.72, blue: 0.48).opacity(0.28),
+                        Color(red: 0.95, green: 0.48, blue: 0.52).opacity(0.14)
+                    ]),
+                    startPoint: CGPoint(x: winRect.midX, y: winRect.minY),
+                    endPoint: CGPoint(x: winRect.midX, y: winRect.maxY)
+                )
+            )
+            ctx.stroke(winPath, with: .color(.white.opacity(0.14)), lineWidth: 2)
 
-        // Floating interactive shelves for Living Mode climbing
-        for shelf in shelves {
+            // Warm hardwood floor + rug
+            let floorH: CGFloat = 78
+            let floorRect = CGRect(x: 0, y: size.height - floorH, width: size.width, height: floorH)
+            ctx.fill(
+                Path(floorRect),
+                with: .linearGradient(
+                    Gradient(colors: [Color(red: 0.22, green: 0.15, blue: 0.12), Color(red: 0.14, green: 0.10, blue: 0.08)]),
+                    startPoint: CGPoint(x: 0, y: floorRect.minY),
+                    endPoint: CGPoint(x: 0, y: floorRect.maxY)
+                )
+            )
+            ctx.fill(Path(CGRect(x: 0, y: floorRect.minY, width: size.width, height: 2)), with: .color(.white.opacity(0.14)))
+
+            // Soft oval rug
+            let rugRect = CGRect(x: size.width * 0.18, y: size.height - 64, width: size.width * 0.64, height: 26)
+            ctx.fill(Path(ellipseIn: rugRect), with: .color(Color(red: 0.85, green: 0.55, blue: 0.42).opacity(0.26)))
+
+        case .midnight:
+            ctx.fill(
+                full,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.04, green: 0.06, blue: 0.14),
+                        Color(red: 0.09, green: 0.11, blue: 0.24),
+                        Color(red: 0.15, green: 0.12, blue: 0.28)
+                    ]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: size.width, y: size.height)
+                )
+            )
+            // Glowing moon
+            let moonCenter = CGPoint(x: size.width * 0.78, y: size.height * 0.16)
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: moonCenter.x - 55, y: moonCenter.y - 55, width: 110, height: 110)),
+                with: .radialGradient(
+                    Gradient(colors: [Color(red: 0.98, green: 0.95, blue: 0.78).opacity(0.32), .clear]),
+                    center: moonCenter,
+                    startRadius: 10,
+                    endRadius: 55
+                )
+            )
+            ctx.fill(Path(ellipseIn: CGRect(x: moonCenter.x - 22, y: moonCenter.y - 22, width: 44, height: 44)), with: .color(Color(red: 0.99, green: 0.96, blue: 0.82)))
+            // Stars
+            for i in 0..<24 {
+                let sx = CGFloat((i * 73 + 29) % 100) / 100.0 * size.width
+                let sy = CGFloat((i * 41 + 17) % 52) / 100.0 * size.height + 50
+                let sr: CGFloat = (i % 3 == 0) ? 2.4 : 1.5
+                ctx.fill(Path(ellipseIn: CGRect(x: sx, y: sy, width: sr, height: sr)), with: .color(.white.opacity(0.55)))
+            }
+            ctx.fill(Path(CGRect(x: 0, y: size.height - 76, width: size.width, height: 76)), with: .color(.white.opacity(0.06)))
+
+        case .sunnyPark:
+            ctx.fill(
+                full,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.34, green: 0.66, blue: 0.96),
+                        Color(red: 0.56, green: 0.82, blue: 0.99),
+                        Color(red: 0.78, green: 0.92, blue: 0.98)
+                    ]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: 0, y: size.height)
+                )
+            )
+            // Soft clouds
+            for (cx, cy, cw) in [(size.width * 0.24, size.height * 0.18, 92.0), (size.width * 0.74, size.height * 0.24, 110.0)] {
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - cw * 0.5, y: cy, width: cw, height: 32)), with: .color(.white.opacity(0.65)))
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - cw * 0.3, y: cy - 14, width: cw * 0.6, height: 32)), with: .color(.white.opacity(0.75)))
+            }
+            // Lush green grass floor
+            let grassRect = CGRect(x: 0, y: size.height - 82, width: size.width, height: 82)
+            ctx.fill(
+                Path(grassRect),
+                with: .linearGradient(
+                    Gradient(colors: [Color(red: 0.32, green: 0.72, blue: 0.34), Color(red: 0.20, green: 0.52, blue: 0.24)]),
+                    startPoint: CGPoint(x: 0, y: grassRect.minY),
+                    endPoint: CGPoint(x: 0, y: grassRect.maxY)
+                )
+            )
+        }
+    }
+
+    private func drawShelves(in ctx: inout GraphicsContext, size: CGSize, shelves: [CGRect], theme: RoomTheme) {
+        for (idx, shelf) in shelves.enumerated() {
             let screenY = size.height - shelf.maxY
             let rect = CGRect(x: shelf.minX, y: screenY, width: shelf.width, height: shelf.height)
-            let rounded = Path(roundedRect: rect, cornerRadius: 10)
-            ctx.fill(rounded, with: .color(.white.opacity(0.11)))
-            ctx.stroke(rounded, with: .color(.white.opacity(0.20)), lineWidth: 1)
+            let rounded = Path(roundedRect: rect, cornerRadius: 8)
+
+            // Drop shadow under shelf
+            let shadowRect = rect.offsetBy(dx: 0, dy: 6)
+            ctx.fill(Path(roundedRect: shadowRect, cornerRadius: 8), with: .color(.black.opacity(0.24)))
+
+            // Wall brackets
+            let b1 = CGRect(x: rect.minX + 20, y: rect.maxY - 2, width: 7, height: 14)
+            let b2 = CGRect(x: rect.maxX - 27, y: rect.maxY - 2, width: 7, height: 14)
+            ctx.fill(Path(roundedRect: b1, cornerRadius: 3), with: .color(.black.opacity(0.35)))
+            ctx.fill(Path(roundedRect: b2, cornerRadius: 3), with: .color(.black.opacity(0.35)))
+
+            // Shelf plank fill
+            let plankColors: [Color]
+            switch theme {
+            case .cozyLoft, .sunnyPark:
+                plankColors = [Color(red: 0.66, green: 0.45, blue: 0.28), Color(red: 0.48, green: 0.31, blue: 0.18)]
+            case .midnight:
+                plankColors = [Color.white.opacity(0.22), Color.white.opacity(0.10)]
+            }
+            ctx.fill(
+                rounded,
+                with: .linearGradient(
+                    Gradient(colors: plankColors),
+                    startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                    endPoint: CGPoint(x: rect.midX, y: rect.maxY)
+                )
+            )
+            ctx.stroke(rounded, with: .color(.white.opacity(0.22)), lineWidth: 1)
+
+            // Cute tiny potted plant on the far end of the lower shelf!
+            if idx == 0 {
+                let potX = rect.minX + 18
+                let potY = rect.minY - 14
+                ctx.fill(Path(roundedRect: CGRect(x: potX, y: potY, width: 16, height: 14), cornerRadius: 3), with: .color(Color(red: 0.80, green: 0.42, blue: 0.28)))
+                ctx.fill(Path(ellipseIn: CGRect(x: potX - 4, y: potY - 11, width: 12, height: 14)), with: .color(Color(red: 0.28, green: 0.68, blue: 0.36)))
+                ctx.fill(Path(ellipseIn: CGRect(x: potX + 7, y: potY - 13, width: 12, height: 15)), with: .color(Color(red: 0.34, green: 0.76, blue: 0.42)))
+            }
         }
     }
 
@@ -430,56 +761,5 @@ struct PlaygroundView: View {
             pose = .idle
         }
         return store.cgImage(for: profile, pose: pose) ?? store.cgImage(for: profile, pose: .idle)
-    }
-
-    private var controlBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                sim.spawnToy(.ball)
-            } label: {
-                Label("Ball", systemImage: "tennisball.fill")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
-
-            Button {
-                sim.spawnToy(.treat)
-            } label: {
-                Label("Treat", systemImage: "heart.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .buttonStyle(.bordered)
-
-            Button {
-                sim.toggleSleep()
-            } label: {
-                Label(sim.engine.state == .sleeping ? "Wake" : "Nap", systemImage: "moon.zzz.fill")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .buttonStyle(.bordered)
-
-            Button {
-                sim.isPaused.toggle()
-            } label: {
-                Image(systemName: sim.isPaused ? "play.fill" : "pause.fill")
-            }
-            .buttonStyle(.bordered)
-
-            #if os(iOS)
-            Button {
-                sim.toggleLiveActivity(for: store.selectedProfile)
-            } label: {
-                Image(systemName: sim.liveActivityEnabled ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack")
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(sim.liveActivityEnabled ? .purple : .blue)
-            .accessibilityLabel("Dynamic Island Live Activity")
-            #endif
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
     }
 }
