@@ -3,6 +3,8 @@ import Foundation
 #if os(iOS)
 import CoreHaptics
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// 100% offline procedural sound effects (`AVAudioEngine`) & CoreHaptics "Purr Engine".
@@ -94,6 +96,9 @@ final class SoundAndHapticsEngine {
         case .soft: uiStyle = .soft
         }
         UIImpactFeedbackGenerator(style: uiStyle).impactOccurred()
+        #elseif os(macOS)
+        let pattern: NSHapticFeedbackManager.FeedbackPattern = (style == .soft) ? .alignment : .generic
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
         #endif
     }
 
@@ -133,6 +138,8 @@ final class SoundAndHapticsEngine {
             hapticEngineStarted = false
             UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6)
         }
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         #endif
     }
 
@@ -160,6 +167,8 @@ final class SoundAndHapticsEngine {
             hapticEngineStarted = false
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.65)
         }
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         #endif
     }
 

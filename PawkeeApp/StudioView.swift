@@ -130,7 +130,7 @@ struct StudioView: View {
                     Text("Zero API keys. Copy the \(layoutShortLabel) prompt, drop your pet's photo into Gemini / ChatGPT / Claude, then import the sprite sheet here.")
                 }
 
-                Section("My Pets") {
+                Section {
                     ForEach(store.profiles) { profile in
                         petRow(for: profile)
                             .swipeActions(edge: .trailing) {
@@ -153,6 +153,10 @@ struct StudioView: View {
                                 }
                             }
                     }
+                } header: {
+                    Text("My Pets (\(store.activeProfiles.count)/\(PetSettings.maxActivePets) Active)")
+                } footer: {
+                    Text("Toggle up to \(PetSettings.maxActivePets) pets to play together in the Playground at the same time.")
                 }
             }
             .navigationTitle("Pawkee Studio")
@@ -278,19 +282,26 @@ struct StudioView: View {
                     .accessibilityLabel("Share .pawkee Archive")
                 }
 
-                if store.settings.selectedPetID == profile.id {
-                    Text("Active")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.18), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-                } else {
-                    Button("Select") {
-                        store.selectPet(profile.id)
+                let isActive = store.isPetActive(profile.id)
+                let canAddMore = store.activeProfiles.count < PetSettings.maxActivePets
+                Button {
+                    store.toggleActivePet(profile.id)
+                } label: {
+                    if isActive {
+                        Label("Active", systemImage: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Text(canAddMore ? "Add" : "Max \(PetSettings.maxActivePets)")
+                            .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.bordered)
                 }
+                .buttonStyle(.bordered)
+                .tint(isActive ? .accentColor : .secondary)
+                .disabled((!isActive && !canAddMore) || (isActive && store.activeProfiles.count <= 1))
             }
         }
         .padding(.vertical, 2)
@@ -302,7 +313,7 @@ struct StudioView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.secondary.opacity(0.12))
             if profile.isBuiltIn {
-                Text("🐱")
+                Text(builtInEmoji(for: profile.id))
                     .font(.title2)
             } else if let cg = store.cgImage(for: profile, pose: .idle) {
                 Image(decorative: cg, scale: 1.0)
@@ -317,9 +328,21 @@ struct StudioView: View {
         .frame(width: 46, height: 46)
     }
 
+    private func builtInEmoji(for id: UUID) -> String {
+        switch id {
+        case PetProfile.builtInBiscuitID: return "🐶"
+        case PetProfile.builtInPipID: return "🐦"
+        default: return "🐱"
+        }
+    }
+
     private func poseSubtitle(for profile: PetProfile) -> String {
         if profile.isBuiltIn {
-            return "Built-in Cat"
+            switch profile.id {
+            case PetProfile.builtInBiscuitID: return "Built-in Pup"
+            case PetProfile.builtInPipID: return "Built-in Bird"
+            default: return "Built-in Cat"
+            }
         }
         if let count = profile.poseFileNames?.count, count > 0 {
             return "\(count) animated poses"

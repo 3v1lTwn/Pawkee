@@ -23,10 +23,15 @@
 
 ## ✨ Features
 
-- **Universal Apple App (iPhone, iPad & Mac)**: Single SwiftUI + Swift 6 codebase with native iOS haptics, PhotosPicker, and macOS Menu Bar support.
+- **Universal Apple App (iPhone, iPad & Mac)**: Single SwiftUI + Swift 6 codebase with native iOS CoreHaptics, macOS Trackpad Haptics, PhotosPicker, and macOS Menu Bar quick actions (Throw Ball, Drop Treat, Nap/Wake, Multi-Pet toggles).
+- **Multi-Pet Playground + 3 Built-in Pets**: Play simultaneously with up to **3 pets** at once — including built-in **Mochi** (cat), **Biscuit** (pup), and **Pip** (songbird), plus your own custom pets — with friendly `❤️` pet-to-pet greetings!
+- **Interactive 60 FPS Toys & Living Mode**: Tap to hop with hearts, rub to pet (120Hz ProMotion-safe), drag & toss with gravity, throw a bouncing tennis ball (`🎾`), drop biscuit treats (`🦴`), chase a red laser pointer (`🔴`), pop floating soap bubbles (`🫧`), and watch pets leap & climb onto shelves!
+- **Cozy Care, Bond Levels & Unlockable Accessories**: Non-punishing Energy, Happiness & Fullness meters, Daily Streak & Bond XP leveling that unlocks **Bow Tie**, **Party Hat**, **Sunglasses**, and **Royal Crown** worn live on your pets.
+- **Offline Procedural Audio & CoreHaptics Purr Engine**: Zero external audio files — synthesized `AVAudioEngine` sound effects (hop, bounce, crunch, pop, purr chime) paired with a rhythmic CoreHaptics purr pattern on iPhone and trackpad feedback on Mac.
+- **CoreMotion Tilt Gravity & Shake-to-Play (iOS)**: Tilt your iPhone to roll balls and treats across the floor, or give it a firm shake to wake napping pets or drop a surprise treat!
+- **Offline Live Camera "Photo Booth" & Auto Sky Theme**: Toggle the live camera backdrop to let your pets play on your real desk, or pick **Auto Sky** for dynamic time-of-day lighting (Sunrise, Sunny Day, Golden Sunset, Starry Midnight).
 - **Dynamic Island & Home Screen Widgets (`WidgetKit` + `ActivityKit`)**: Send your pet straight to the iPhone Dynamic Island & Lock Screen Live Activity, or pin them on your Home Screen.
-- **Interactive 60 FPS Playground & Living Mode**: Tap to hop with hearts, rub to pet (120Hz ProMotion-safe), drag & toss with gravity, throw a bouncing tennis ball (`🎾`), drop biscuit treats (`🦴`), and watch your pet leap & climb onto floating shelves!
-- **On-Device 4×3 (12-Pose) Sprite Slicer**: Copy the built-in prompt, drop your pet's photo into any free AI tool (**Gemini**, **ChatGPT**, **Claude**), and import the sprite sheet from Photos — Apple Vision (`VNGenerateForegroundInstanceMaskRequest`) removes the background locally with **zero network calls and zero API keys**.
+- **On-Device 4×3 (12-Pose) Sprite Slicer & 1-Photo Import**: Instant 2-second single-photo cutout or full 4×3 / 4×2 / 3×2 / 2×2 sprite sheet slicing via Apple Vision (`VNGenerateForegroundInstanceMaskRequest`) with **zero network calls and zero API keys**.
 - **Cross-Platform Pet Packs**: Fully compatible with `.pawkee`, `.macpet`, `.winpet`, and `.browserpet` archives.
 
 ---
@@ -43,7 +48,7 @@ open Pawkee.xcodeproj
 
 Select your **iPhone**, **iPad**, or **My Mac** destination in Xcode and press **Run (`⌘R`)**.
 
-### Run Unit Tests (`PawkeeCore` — 44 Tests)
+### Run Unit Tests (`PawkeeCore` — 70 Tests)
 
 ```bash
 cd Packages/PawkeeCore
@@ -58,7 +63,7 @@ swift test
 Pawkee/
 ├── Pawkee.xcodeproj                 # Universal iOS 17+ / macOS 14+ Xcode project
 ├── Packages/
-│   └── PawkeeCore/                  # Shared cross-platform Swift 6 package (44 unit tests)
+│   └── PawkeeCore/                  # Shared cross-platform Swift 6 package (70 unit tests)
 │       ├── Sources/PawkeeCore/      # 60 FPS engine, toys, Apple Vision slicer, archives, ActivityKit models
 │       └── Tests/PawkeeCoreTests/   # Swift Testing suite
 ├── PawkeeApp/                       # Universal SwiftUI app (Playground, Studio, Settings, MenuBarExtra)

@@ -58,26 +58,33 @@ public final class PetStorage: Sendable {
         guard let data = try? Data(contentsOf: profilesURL),
               let decoded = try? JSONDecoder().decode([PetProfile].self, from: data)
         else {
-            return [PetProfile.builtInDefault]
+            return PetProfile.builtInProfiles
         }
 
-        var profiles = decoded
-        if !profiles.contains(where: { $0.id == PetProfile.builtInDefaultID }) {
-            profiles.insert(PetProfile.builtInDefault, at: 0)
-        }
-        return profiles
+        return ensureBuiltInProfiles(in: decoded)
     }
 
     public func saveProfiles(_ profiles: [PetProfile]) throws {
         try ensureDirectoriesExist()
-        var normalized = profiles
-        if !normalized.contains(where: { $0.id == PetProfile.builtInDefaultID }) {
-            normalized.insert(PetProfile.builtInDefault, at: 0)
-        }
+        let normalized = ensureBuiltInProfiles(in: profiles)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(normalized)
         try data.write(to: profilesURL, options: .atomic)
+    }
+
+    private func ensureBuiltInProfiles(in profiles: [PetProfile]) -> [PetProfile] {
+        var result = profiles
+        var insertIndex = 0
+        for builtIn in PetProfile.builtInProfiles {
+            if let existingIdx = result.firstIndex(where: { $0.id == builtIn.id }) {
+                insertIndex = max(insertIndex, existingIdx + 1)
+            } else {
+                result.insert(builtIn, at: min(insertIndex, result.count))
+                insertIndex += 1
+            }
+        }
+        return result
     }
 
     public func loadSettings() -> PetSettings {
@@ -201,12 +208,15 @@ public final class PetStorage: Sendable {
     }
 
     public func deletePet(id: UUID) throws {
-        if id == PetProfile.builtInDefaultID {
+        if PetProfile.builtInIDs.contains(id) {
             throw PetStorageError.cannotDeleteBuiltInPet
         }
         var profiles = loadProfiles()
         guard let index = profiles.firstIndex(where: { $0.id == id }) else {
             throw PetStorageError.petNotFound
+        }
+        if profiles[index].isBuiltIn {
+            throw PetStorageError.cannotDeleteBuiltInPet
         }
         let removed = profiles.remove(at: index)
         if let fileName = removed.imageFileName {

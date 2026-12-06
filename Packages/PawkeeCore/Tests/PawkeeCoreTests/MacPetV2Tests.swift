@@ -301,5 +301,45 @@ struct MacPetV2Tests {
         #expect(decoded.resolvedActivePetIDs == [PetProfile.builtInDefaultID])
         #expect(decoded.isPerchOnWindowsEnabled == true)
         #expect(decoded.isHapticsEnabled == true)
+        #expect(decoded.isMotionPhysicsEnabled == true)
+    }
+
+    @Test("Tilt gravity accelerates resting ball and treat from standstill on the floor")
+    func tiltGravityAcceleratesRestingToyFromZero() {
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 600)
+        for kind in [PetToyKind.ball, PetToyKind.treat] {
+            var toy = PetToyEngine(
+                kind: kind,
+                position: CGPoint(x: 180, y: 0),
+                velocity: .zero,
+                screenBounds: bounds,
+                size: 32
+            )
+            for _ in 0..<30 {
+                toy.step(dt: 1.0 / 60.0, horizontalAcceleration: 300)
+            }
+            #expect(toy.velocity.dx > 20, "Resting \(kind.rawValue) should accelerate under gentle tilt")
+            #expect(toy.position.x > 190, "Resting \(kind.rawValue) should roll noticeably across the floor")
+        }
+    }
+
+    @Test("Continuous tilt against a wall does not spam bounce events")
+    func tiltGravityAgainstWallDoesNotSpamBounceEvents() {
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 600)
+        var toy = PetToyEngine(
+            kind: .ball,
+            position: CGPoint(x: 0, y: 0),
+            velocity: .zero,
+            screenBounds: bounds,
+            size: 32
+        )
+        var bounceCount = 0
+        for _ in 0..<60 {
+            let events = toy.step(dt: 1.0 / 60.0, horizontalAcceleration: -400)
+            if events.contains(.bounced) {
+                bounceCount += 1
+            }
+        }
+        #expect(bounceCount == 0, "A toy resting against a wall under tilt must not spam bounce events")
     }
 }

@@ -112,7 +112,7 @@ public struct PetToyEngine: Sendable {
     }
 
     @discardableResult
-    public mutating func step(dt rawDt: Double) -> [PetToyEvent] {
+    public mutating func step(dt rawDt: Double, horizontalAcceleration: CGFloat = 0) -> [PetToyEvent] {
         guard isActive, rawDt.isFinite, rawDt > 0 else { return [] }
         let dt = min(rawDt, 0.1)
         let fdt = CGFloat(dt)
@@ -141,6 +141,10 @@ public struct PetToyEngine: Sendable {
         }
 
         let prevY = position.y
+        if horizontalAcceleration.isFinite && horizontalAcceleration != 0 {
+            let nextVx = velocity.dx + horizontalAcceleration * fdt
+            velocity.dx = max(-Self.maxTossSpeed, min(Self.maxTossSpeed, nextVx))
+        }
         velocity.dy -= Self.gravity * fdt
         position.x += velocity.dx * fdt
         position.y += velocity.dy * fdt
@@ -152,17 +156,28 @@ public struct PetToyEngine: Sendable {
         let maxX = max(screenBounds.minX, screenBounds.maxX - size)
         let maxY = max(screenBounds.minY, screenBounds.maxY - size)
         let restitution: CGFloat = (kind == .ball) ? 0.72 : 0.22
+        let hasHorizontalForce = horizontalAcceleration.isFinite && abs(horizontalAcceleration) >= 1.0
 
         if position.x <= screenBounds.minX {
             position.x = screenBounds.minX
-            velocity.dx = abs(velocity.dx) * restitution
-            squashY = 1.16
-            events.append(.bounced)
+            let impactSpeed = abs(velocity.dx)
+            if impactSpeed > 65 {
+                velocity.dx = impactSpeed * restitution
+                squashY = 1.16
+                events.append(.bounced)
+            } else {
+                velocity.dx = 0
+            }
         } else if position.x >= maxX {
             position.x = maxX
-            velocity.dx = -abs(velocity.dx) * restitution
-            squashY = 1.16
-            events.append(.bounced)
+            let impactSpeed = abs(velocity.dx)
+            if impactSpeed > 65 {
+                velocity.dx = -impactSpeed * restitution
+                squashY = 1.16
+                events.append(.bounced)
+            } else {
+                velocity.dx = 0
+            }
         }
 
         if position.y >= maxY {
@@ -197,9 +212,9 @@ public struct PetToyEngine: Sendable {
                     events.append(.bounced)
                 } else {
                     velocity.dy = 0
-                    let friction: CGFloat = (kind == .ball) ? 0.95 : 0.72
+                    let friction: CGFloat = (kind == .ball) ? 0.95 : (hasHorizontalForce ? 0.90 : 0.72)
                     velocity.dx *= pow(friction, fdt * 60)
-                    if abs(velocity.dx) < 8 {
+                    if !hasHorizontalForce && abs(velocity.dx) < 8 {
                         velocity.dx = 0
                     }
                 }
@@ -215,9 +230,9 @@ public struct PetToyEngine: Sendable {
                 events.append(.bounced)
             } else {
                 velocity.dy = 0
-                let friction: CGFloat = (kind == .ball) ? 0.94 : 0.72
+                let friction: CGFloat = (kind == .ball) ? 0.94 : (hasHorizontalForce ? 0.90 : 0.72)
                 velocity.dx *= pow(friction, fdt * 60)
-                if abs(velocity.dx) < 8 {
+                if !hasHorizontalForce && abs(velocity.dx) < 8 {
                     velocity.dx = 0
                 }
             }

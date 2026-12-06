@@ -9,6 +9,7 @@ enum RoomTheme: String, CaseIterable, Identifiable {
     case cozyLoft = "Cozy Loft"
     case midnight = "Midnight"
     case sunnyPark = "Sunny Park"
+    case autoSky = "Auto Sky"
 
     private static let defaultsKey = "pawkee.roomTheme.v1"
 
@@ -18,6 +19,7 @@ enum RoomTheme: String, CaseIterable, Identifiable {
         case .cozyLoft: return "lamp.floor.fill"
         case .midnight: return "moon.stars.fill"
         case .sunnyPark: return "sun.max.fill"
+        case .autoSky: return "sun.horizon.fill"
         }
     }
 
@@ -37,7 +39,11 @@ enum RoomTheme: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class PlaygroundSimulation {
-    var engine: PetBehaviorEngine
+    var engines: [UUID: PetBehaviorEngine] = [:]
+    var activePetIDs: [UUID] = [PetProfile.builtInDefaultID]
+    var primaryPetID: UUID = PetProfile.builtInDefaultID
+    var screenBounds: CGRect
+    var perchSurfaces: [CGRect] = []
     var activeToy: PetToyEngine?
     var particles: [FloatingParticle] = []
     var bubbles: [FloatingBubble] = []
@@ -50,14 +56,15 @@ final class PlaygroundSimulation {
     var statusLabel = "Exploring"
     var statusEmoji = "🐾"
 
-    private var petting = PettingDetector()
+    private var pettings: [UUID: PettingDetector] = [:]
+    private var greetingCooldowns: [String: TimeInterval] = [:]
     private var lastTick: Date?
     private var lastTouchTime: TimeInterval = 0
     private var dragStartLocation: CGPoint?
     private var maxDragDistance: CGFloat = 0
-    private var pendingPetDrag = false
+    private var pendingDragPetID: UUID?
     private var pendingToyDrag = false
-    private var isDraggingPet = false
+    private var draggedPetID: UUID?
     private var isDraggingToy = false
     private var dragOffset: CGPoint = .zero
     private var touchTarget: CGPoint?
@@ -67,6 +74,15 @@ final class PlaygroundSimulation {
     private var laserPounceCooldown: TimeInterval = 0
     private var laserMovedSincePounce = true
     private var lastPouncedLaserLocation: CGPoint?
+
+    var primaryEngine: PetBehaviorEngine {
+        engines[primaryPetID] ?? engines[activePetIDs.first ?? PetProfile.builtInDefaultID] ?? PetBehaviorEngine(screenBounds: screenBounds)
+    }
+
+    var allPetsSleeping: Bool {
+        let active = activePetIDs.compactMap { engines[$0] }
+        return !active.isEmpty && active.allSatisfy { $0.state == .sleeping }
+    }
 
     struct FloatingParticle: Identifiable {
         let id = UUID()
@@ -98,28 +114,75 @@ final class PlaygroundSimulation {
     }
 
     init(bounds: CGRect = CGRect(x: 0, y: 0, width: 390, height: 640), settings: PetSettings = PetSettings()) {
-        self.engine = PetBehaviorEngine(
-            screenBounds: bounds,
-            petSize: settings.petSize,
-            behaviorMode: settings.behaviorMode,
-            movementSpeed: settings.movementSpeed
-        )
-        self.engine.perchOnWindows = settings.isPerchOnWindowsEnabled
-        self.engine.autonomousLiving = settings.isAutonomousLivingEnabled
+        self.screenBounds = bounds
         self.hapticsEnabled = settings.isHapticsEnabled
         self.liveActivityEnabled = LiveActivityManager.shared.isActive
+        syncActivePets(ids: settings.resolvedActivePetIDs, primaryID: settings.selectedPetID, settings: settings)
     }
 
     private func scaledToySize(for petSize: CGFloat) -> CGFloat {
         max(18, min(52, petSize * 0.25))
     }
 
+    private static func seed(for id: UUID) -> UInt64 {
+        let bytes = withUnsafeBytes(of: id.uuid) { Array($0) }
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for b in bytes {
+            hash ^= UInt64(b)
+            hash = hash &* 0x0000_0100_0000_01B3
+        }
+        return hash == 0 ? 0x5EED_CAFE_1234 : hash
+    }
+
+    func syncActivePets(ids: [UUID], primaryID: UUID, settings: PetSettings) {
+        let resolved = ids.isEmpty ? [primaryID] : Array(ids.prefix(PetSettings.maxActivePets))
+        activePetIDs = resolved
+        primaryPetID = resolved.contains(primaryID) ? primaryID : resolved[0]
+
+        let activeSet = Set(resolved)
+        for existingID in Array(engines.keys) where !activeSet.contains(existingID) {
+            engines.removeValue(forKey: existingID)
+            pettings.removeValue(forKey: existingID)
+            if draggedPetID == existingID { draggedPetID = nil }
+            if pendingDragPetID == existingID { pendingDragPetID = nil }
+        }
+
+        let effectiveMode: PetBehaviorMode = isLaserActive ? .followMouse : settings.behaviorMode
+        for (idx, id) in resolved.enumerated() {
+            if var eng = engines[id] {
+                eng.screenBounds = screenBounds
+                eng.perchSurfaces = perchSurfaces
+                eng.petSize = settings.petSize
+                eng.movementSpeed = settings.movementSpeed
+                eng.behaviorMode = effectiveMode
+                eng.perchOnWindows = settings.isPerchOnWindowsEnabled
+                eng.autonomousLiving = settings.isAutonomousLivingEnabled
+                engines[id] = eng
+            } else {
+                var eng = PetBehaviorEngine(
+                    screenBounds: screenBounds,
+                    petSize: settings.petSize,
+                    behaviorMode: effectiveMode,
+                    movementSpeed: settings.movementSpeed,
+                    seed: Self.seed(for: id)
+                )
+                eng.perchSurfaces = perchSurfaces
+                eng.perchOnWindows = settings.isPerchOnWindowsEnabled
+                eng.autonomousLiving = settings.isAutonomousLivingEnabled
+                // Stagger spawn X when multiple pets enter the playground together
+                if resolved.count > 1 && screenBounds.width > settings.petSize {
+                    let fraction = CGFloat(idx + 1) / CGFloat(resolved.count + 1)
+                    let targetX = screenBounds.minX + screenBounds.width * fraction - eng.petSize * 0.5
+                    eng.setPosition(CGPoint(x: targetX, y: screenBounds.minY))
+                }
+                engines[id] = eng
+                pettings[id] = PettingDetector()
+            }
+        }
+    }
+
     func applySettings(_ settings: PetSettings) {
-        engine.petSize = settings.petSize
-        engine.movementSpeed = settings.movementSpeed
-        engine.behaviorMode = isLaserActive ? .followMouse : settings.behaviorMode
-        engine.perchOnWindows = settings.isPerchOnWindowsEnabled
-        engine.autonomousLiving = settings.isAutonomousLivingEnabled
+        syncActivePets(ids: settings.resolvedActivePetIDs, primaryID: settings.selectedPetID, settings: settings)
         activeToy?.size = scaledToySize(for: settings.petSize)
         hapticsEnabled = settings.isHapticsEnabled
         SoundAndHapticsEngine.shared.applySettings(
@@ -134,15 +197,20 @@ final class PlaygroundSimulation {
     func updateBounds(_ size: CGSize) {
         guard size.width > 120, size.height > 180 else { return }
         let rect = CGRect(origin: .zero, size: size)
-        engine.screenBounds = rect
-        activeToy?.screenBounds = rect
+        screenBounds = rect
 
         // Two staggered cozy wooden shelves for Living Mode leaping & climbing
         let shelfW = min(size.width * 0.46, 210)
         let leftShelf = CGRect(x: 18, y: size.height * 0.27, width: shelfW, height: 20)
         let rightShelf = CGRect(x: max(18, size.width - shelfW - 18), y: size.height * 0.50, width: shelfW, height: 20)
         let shelves = [leftShelf, rightShelf]
-        engine.perchSurfaces = shelves
+        perchSurfaces = shelves
+
+        for id in activePetIDs {
+            engines[id]?.screenBounds = rect
+            engines[id]?.perchSurfaces = shelves
+        }
+        activeToy?.screenBounds = rect
         activeToy?.perchSurfaces = shelves
     }
 
@@ -156,24 +224,26 @@ final class PlaygroundSimulation {
             laserLocation = nil
             laserTrail.removeAll()
         }
-        if engine.state == .sleeping {
-            engine.wakeUp()
+        for id in activePetIDs {
+            if engines[id]?.state == .sleeping {
+                engines[id]?.wakeUp()
+            }
         }
-        let w = engine.screenBounds.width
-        let h = engine.screenBounds.height
+        let w = screenBounds.width
+        let h = screenBounds.height
         let startX = max(40, min(w - 60, w * 0.5 + CGFloat.random(in: -90...90)))
         let startY = kind == .ball ? h * 0.72 : h * 0.55
         let vx: CGFloat = kind == .ball ? (Bool.random() ? 240 : -240) : 0
         let vy: CGFloat = kind == .ball ? 120 : 0
-        let toySize = scaledToySize(for: engine.petSize)
+        let toySize = scaledToySize(for: primaryEngine.petSize)
         var toy = PetToyEngine(
             kind: kind,
             position: CGPoint(x: startX, y: startY),
             velocity: CGVector(dx: vx, dy: vy),
-            screenBounds: engine.screenBounds,
+            screenBounds: screenBounds,
             size: toySize
         )
-        toy.perchSurfaces = engine.perchSurfaces
+        toy.perchSurfaces = perchSurfaces
         activeToy = toy
         SoundAndHapticsEngine.shared.playHop()
         SoundAndHapticsEngine.shared.playImpact(.light)
@@ -188,13 +258,16 @@ final class PlaygroundSimulation {
         isLaserActive.toggle()
         if isLaserActive {
             activeToy = nil
-            if engine.state == .sleeping {
-                engine.wakeUp()
+            for id in activePetIDs {
+                if engines[id]?.state == .sleeping {
+                    engines[id]?.wakeUp()
+                }
+                engines[id]?.behaviorMode = .followMouse
             }
-            engine.behaviorMode = .followMouse
-            let w = engine.screenBounds.width
-            let initialX = max(40, min(w - 40, engine.petCenter.x > w * 0.5 ? w * 0.25 : w * 0.75))
-            let initial = CGPoint(x: initialX, y: max(28, engine.floorY + 26))
+            let w = screenBounds.width
+            let primary = primaryEngine
+            let initialX = max(40, min(w - 40, primary.petCenter.x > w * 0.5 ? w * 0.25 : w * 0.75))
+            let initial = CGPoint(x: initialX, y: max(28, primary.floorY + 26))
             laserLocation = initial
             laserMovedSincePounce = true
             lastPouncedLaserLocation = nil
@@ -206,7 +279,9 @@ final class PlaygroundSimulation {
             laserMovedSincePounce = true
             lastPouncedLaserLocation = nil
             laserTrail.removeAll()
-            engine.behaviorMode = settings.behaviorMode
+            for id in activePetIDs {
+                engines[id]?.behaviorMode = settings.behaviorMode
+            }
             SoundAndHapticsEngine.shared.playImpact(.soft)
         }
     }
@@ -234,16 +309,18 @@ final class PlaygroundSimulation {
             isPaused = false
             lastTick = nil
         }
-        if engine.state == .sleeping {
-            engine.wakeUp()
+        for id in activePetIDs {
+            if engines[id]?.state == .sleeping {
+                engines[id]?.wakeUp()
+            }
         }
-        let w = max(200, engine.screenBounds.width)
-        let h = max(240, engine.screenBounds.height)
+        let w = max(200, screenBounds.width)
+        let h = max(240, screenBounds.height)
         let count = Int.random(in: 5...7)
         for i in 0..<count {
             let spread = CGFloat(i + 1) / CGFloat(count + 1)
             let bx = max(32, min(w - 32, w * spread + CGFloat.random(in: -28...28)))
-            let by = max(24, engine.floorY + CGFloat.random(in: 24...(h * 0.28)))
+            let by = max(24, screenBounds.minY + CGFloat.random(in: 24...(h * 0.28)))
             bubbles.append(FloatingBubble(
                 x: bx,
                 y: by,
@@ -255,6 +332,40 @@ final class PlaygroundSimulation {
         }
         SoundAndHapticsEngine.shared.playHop()
         SoundAndHapticsEngine.shared.playImpact(.light)
+    }
+
+    func handleShake(settings: PetSettings) {
+        guard !isPaused, settings.isMotionPhysicsEnabled else { return }
+
+        // If any active pet is sleeping, wake them with a happy hop!
+        var wokeAny = false
+        for id in activePetIDs {
+            if var eng = engines[id], eng.state == .sleeping {
+                let events = eng.handleClick()
+                engines[id] = eng
+                if settings.showParticles {
+                    emitParticles(events, from: eng)
+                }
+                wokeAny = true
+            }
+        }
+        if wokeAny {
+            SoundAndHapticsEngine.shared.playHop()
+            SoundAndHapticsEngine.shared.playImpact(.medium)
+            return
+        }
+
+        // Otherwise, spawn a surprise treat if no toy is active, or give the active toy a playful bounce!
+        if activeToy == nil || activeToy?.isActive == false {
+            spawnToy(.treat)
+            SoundAndHapticsEngine.shared.playImpact(.medium)
+        } else if var toy = activeToy, !toy.isDragged {
+            toy.velocity.dy = max(toy.velocity.dy, 420)
+            toy.velocity.dx += CGFloat.random(in: -140...140)
+            activeToy = toy
+            SoundAndHapticsEngine.shared.playBounce()
+            SoundAndHapticsEngine.shared.playImpact(.light)
+        }
     }
 
     private func appendLaserTrail(_ point: CGPoint) {
@@ -272,7 +383,16 @@ final class PlaygroundSimulation {
             isPaused = false
             lastTick = nil
         }
-        engine.toggleSleep()
+        let shouldWake = allPetsSleeping
+        for id in activePetIDs {
+            guard var eng = engines[id] else { continue }
+            if shouldWake {
+                if eng.state == .sleeping { eng.wakeUp() }
+            } else {
+                if eng.state != .sleeping { eng.toggleSleep() }
+            }
+            engines[id] = eng
+        }
         haptic(.soft)
     }
 
@@ -335,19 +455,19 @@ final class PlaygroundSimulation {
     private func cancelPendingGestures() {
         dragStartLocation = nil
         maxDragDistance = 0
-        pendingPetDrag = false
+        pendingDragPetID = nil
         pendingToyDrag = false
         if isDraggingToy {
             isDraggingToy = false
             activeToy?.endDrag()
         }
-        if isDraggingPet {
-            isDraggingPet = false
-            engine.endDrag()
+        if let petID = draggedPetID {
+            draggedPetID = nil
+            engines[petID]?.endDrag()
         }
     }
 
-    func step(at date: Date, settings: PetSettings, store: PawkeeStore) {
+    func step(at date: Date, settings: PetSettings, store: PawkeeStore, tiltX: CGFloat = 0) {
         guard !isPaused else {
             lastTick = date
             return
@@ -360,8 +480,16 @@ final class PlaygroundSimulation {
         }
         lastTick = date
 
+        if activePetIDs != settings.resolvedActivePetIDs || primaryPetID != settings.selectedPetID {
+            syncActivePets(ids: settings.resolvedActivePetIDs, primaryID: settings.selectedPetID, settings: settings)
+        }
+
+        // Step active toy (with optional CoreMotion tilt gravity on iOS)
         if var toy = activeToy {
-            let toyEvents = toy.step(dt: dt)
+            let tiltAccel: CGFloat = (settings.isMotionPhysicsEnabled && !toy.isDragged && abs(tiltX) > 0.01)
+                ? tiltX * 680
+                : 0
+            let toyEvents = toy.step(dt: dt, horizontalAcceleration: tiltAccel)
             if toyEvents.contains(.bounced) {
                 SoundAndHapticsEngine.shared.playBounce()
                 SoundAndHapticsEngine.shared.playBounceHaptic()
@@ -369,93 +497,108 @@ final class PlaygroundSimulation {
             activeToy = toy.isActive ? toy : nil
         }
 
-        if isLaserActive && engine.behaviorMode != .followMouse {
-            engine.behaviorMode = .followMouse
-        } else if !isLaserActive && engine.behaviorMode != settings.behaviorMode {
-            engine.behaviorMode = settings.behaviorMode
-        }
-
-        let toyCenter = (activeToy?.isActive == true) ? activeToy?.center : nil
-        let cursor = isLaserActive ? laserLocation : ((settings.behaviorMode == .followMouse) ? touchTarget : nil)
-        let events = engine.step(
-            dt: dt,
-            cursorLocation: cursor,
-            toyLocation: toyCenter,
-            toyKind: activeToy?.kind ?? .ball
-        )
-
-        if settings.showParticles {
-            emitParticles(events)
-        }
-        if events.contains(.caughtToy), var toy = activeToy, toy.isActive {
-            let caughtKind = toy.kind
-            toy.handlePetCatch(petFacing: engine.facing)
-            activeToy = toy.isActive ? toy : nil
-            if caughtKind == .treat {
-                SoundAndHapticsEngine.shared.playCrunch()
-                SoundAndHapticsEngine.shared.playImpact(.light)
-                store.recordTreatEaten()
-            } else {
-                SoundAndHapticsEngine.shared.playBounce()
-                SoundAndHapticsEngine.shared.playBounceHaptic()
-                store.recordBallCaught()
-            }
-        }
-        if events.contains(.landed) {
-            SoundAndHapticsEngine.shared.playImpact(.soft)
-        }
-
-        // Laser pounce detection (reachable at all pet sizes; requires moving laser between pounces)
         if laserPounceCooldown > 0 {
             laserPounceCooldown = max(0, laserPounceCooldown - dt)
         }
-        if isLaserActive,
-           laserMovedSincePounce,
-           laserPounceCooldown <= 0,
-           engine.state != .happy,
-           engine.state != .sleeping,
-           let laser = laserLocation {
-            let dx = abs(engine.petCenter.x - laser.x)
-            let dy = abs(engine.petCenter.y - laser.y)
-            let horizontalReach = max(engine.petSize * 0.65, PetBehaviorEngine.cursorStopDistance + 24)
-            let verticalReach = max(engine.petSize * 0.90, 90)
-            if dx <= horizontalReach && dy <= verticalReach {
-                laserPounceCooldown = 1.1
-                laserMovedSincePounce = false
-                lastPouncedLaserLocation = laser
-                _ = engine.handleClick()
-                if settings.showParticles {
-                    particles.append(FloatingParticle(symbol: "✨", x: laser.x, y: laser.y + 16))
-                }
-                SoundAndHapticsEngine.shared.playHop()
-                SoundAndHapticsEngine.shared.playImpact(.light)
-                store.recordLaserPounced()
+
+        let cursor = isLaserActive ? laserLocation : ((settings.behaviorMode == .followMouse) ? touchTarget : nil)
+        let desiredMode: PetBehaviorMode = isLaserActive ? .followMouse : settings.behaviorMode
+
+        // Step every active pet simultaneously
+        for id in activePetIDs {
+            guard var eng = engines[id] else { continue }
+            if eng.behaviorMode != desiredMode {
+                eng.behaviorMode = desiredMode
             }
+            let toyCenter = (activeToy?.isActive == true) ? activeToy?.center : nil
+            let toyKind = activeToy?.kind ?? .ball
+            let events = eng.step(
+                dt: dt,
+                cursorLocation: cursor,
+                toyLocation: toyCenter,
+                toyKind: toyKind
+            )
+
+            if settings.showParticles {
+                emitParticles(events, from: eng)
+            }
+            if events.contains(.caughtToy), var toy = activeToy, toy.canBeCaughtByPet {
+                let caughtKind = toy.kind
+                toy.handlePetCatch(petFacing: eng.facing)
+                activeToy = toy.isActive ? toy : nil
+                if caughtKind == .treat {
+                    SoundAndHapticsEngine.shared.playCrunch()
+                    SoundAndHapticsEngine.shared.playImpact(.light)
+                    store.recordTreatEaten()
+                } else {
+                    SoundAndHapticsEngine.shared.playBounce()
+                    SoundAndHapticsEngine.shared.playBounceHaptic()
+                    store.recordBallCaught()
+                }
+            }
+            if events.contains(.landed) {
+                SoundAndHapticsEngine.shared.playImpact(.soft)
+            }
+
+            // Laser pounce detection (shared cooldown across pets)
+            if isLaserActive,
+               laserMovedSincePounce,
+               laserPounceCooldown <= 0,
+               eng.state != .happy,
+               eng.state != .sleeping,
+               let laser = laserLocation {
+                let dx = abs(eng.petCenter.x - laser.x)
+                let dy = abs(eng.petCenter.y - laser.y)
+                let horizontalReach = max(eng.petSize * 0.65, PetBehaviorEngine.cursorStopDistance + 24)
+                let verticalReach = max(eng.petSize * 0.90, 90)
+                if dx <= horizontalReach && dy <= verticalReach {
+                    laserPounceCooldown = 1.1
+                    laserMovedSincePounce = false
+                    lastPouncedLaserLocation = laser
+                    _ = eng.handleClick()
+                    if settings.showParticles {
+                        particles.append(FloatingParticle(symbol: "✨", x: laser.x, y: laser.y + 16))
+                    }
+                    SoundAndHapticsEngine.shared.playHop()
+                    SoundAndHapticsEngine.shared.playImpact(.light)
+                    store.recordLaserPounced()
+                }
+            }
+
+            engines[id] = eng
         }
+
+        // Friendly pet-to-pet ❤️ greeting when two active pets meet closely on the same floor/shelf!
+        stepPetGreetings(dt: dt, showParticles: settings.showParticles)
+
         laserTrail = laserTrail.compactMap { pt in
             var next = pt
             next.age += dt
             return next.age < next.maxAge ? next : nil
         }
 
-        // Floating bubbles physics & pet pop detection
+        // Floating bubbles physics & multi-pet pop detection
         if !bubbles.isEmpty {
-            let petHitRect = CGRect(
-                x: engine.position.x - 10,
-                y: engine.position.y - 10,
-                width: engine.petSize + 20,
-                height: engine.petSize + 20
-            )
+            let petHitRects: [CGRect] = activePetIDs.compactMap { id in
+                guard let eng = engines[id] else { return nil }
+                return CGRect(
+                    x: eng.position.x - 10,
+                    y: eng.position.y - 10,
+                    width: eng.petSize + 20,
+                    height: eng.petSize + 20
+                )
+            }
             var remainingBubbles: [FloatingBubble] = []
             for var b in bubbles {
                 b.age += dt
                 b.y += b.vy * CGFloat(dt)
                 b.wobblePhase += dt * 2.4
                 b.x += sin(b.wobblePhase) * b.wobbleAmp * CGFloat(dt)
-                if b.age >= b.maxAge || b.y > engine.screenBounds.maxY + 40 {
+                if b.age >= b.maxAge || b.y > screenBounds.maxY + 40 {
                     continue
                 }
-                if petHitRect.contains(CGPoint(x: b.x, y: b.y)) {
+                let pt = CGPoint(x: b.x, y: b.y)
+                if petHitRects.contains(where: { $0.contains(pt) }) {
                     if settings.showParticles {
                         particles.append(FloatingParticle(symbol: "✨", x: b.x, y: b.y))
                     }
@@ -469,8 +612,9 @@ final class PlaygroundSimulation {
             bubbles = remainingBubbles
         }
 
-        // Cozy nap energy recharge
-        if engine.state == .sleeping {
+        // Cozy nap energy recharge (tracks primary pet)
+        let primary = primaryEngine
+        if primary.state == .sleeping {
             napSecondsBuffer += dt
             if napSecondsBuffer >= 5.0 {
                 store.recordNap(seconds: napSecondsBuffer)
@@ -490,10 +634,10 @@ final class PlaygroundSimulation {
         let activeToyKind = (activeToy?.isActive == true) ? activeToy?.kind : nil
         let careMood = store.careState.moodLabel
         let energyBucket = Int((store.careState.energy * 20.0).rounded())
-        let statusKey = "\(engine.state.rawValue)|\(activeToyKind?.rawValue ?? "none")|\(isLaserActive)|\(careMood)|\(energyBucket)"
+        let statusKey = "\(primary.state.rawValue)|\(activeToyKind?.rawValue ?? "none")|\(isLaserActive)|\(careMood)|\(energyBucket)|\(activePetIDs.count)"
         if statusKey != lastSyncedStatusKey {
             lastSyncedStatusKey = statusKey
-            let (mood, status, emoji) = statusTuple(for: engine.state, toyKind: activeToyKind, careMood: careMood)
+            let (mood, status, emoji) = statusTuple(for: primary.state, toyKind: activeToyKind, careMood: careMood)
             statusLabel = status
             statusEmoji = emoji
             store.syncWidgetSnapshot(status: status, emoji: emoji)
@@ -506,6 +650,64 @@ final class PlaygroundSimulation {
                 )
             }
         }
+    }
+
+    private func stepPetGreetings(dt: TimeInterval, showParticles: Bool) {
+        if !greetingCooldowns.isEmpty {
+            var next: [String: TimeInterval] = [:]
+            for (k, v) in greetingCooldowns {
+                let rem = v - dt
+                if rem > 0 { next[k] = rem }
+            }
+            greetingCooldowns = next
+        }
+
+        guard activePetIDs.count >= 2 else { return }
+        for i in 0..<(activePetIDs.count - 1) {
+            let idA = activePetIDs[i]
+            guard let engA = engines[idA], isGreetingEligible(engA) else { continue }
+            for j in (i + 1)..<activePetIDs.count {
+                let idB = activePetIDs[j]
+                guard let engB = engines[idB], isGreetingEligible(engB) else { continue }
+
+                let sameSurface = abs(engA.position.y - engB.position.y) < 18
+                let closeX = abs(engA.petCenter.x - engB.petCenter.x) < max(56, engA.petSize * 0.55)
+                guard sameSurface && closeX else { continue }
+
+                let pairKey = idA.uuidString < idB.uuidString
+                    ? "\(idA.uuidString)|\(idB.uuidString)"
+                    : "\(idB.uuidString)|\(idA.uuidString)"
+                guard (greetingCooldowns[pairKey] ?? 0) <= 0 else { continue }
+
+                greetingCooldowns[pairKey] = 8.0
+                if showParticles {
+                    let midX = (engA.petCenter.x + engB.petCenter.x) * 0.5
+                    let topY = max(engA.position.y + engA.petSize, engB.position.y + engB.petSize)
+                    particles.append(FloatingParticle(symbol: "❤️", x: midX, y: topY))
+                }
+                SoundAndHapticsEngine.shared.playPurrChime()
+            }
+        }
+    }
+
+    private func isGreetingEligible(_ eng: PetBehaviorEngine) -> Bool {
+        switch eng.state {
+        case .idle, .walking, .chasingCursor, .happy, .eating:
+            return true
+        case .dragged, .falling, .climbing, .sleeping:
+            return false
+        }
+    }
+
+    private func hitTestPet(at phys: CGPoint) -> UUID? {
+        for id in activePetIDs.reversed() {
+            guard let eng = engines[id] else { continue }
+            let rect = CGRect(x: eng.position.x, y: eng.position.y, width: eng.petSize, height: eng.petSize)
+            if rect.contains(phys) {
+                return id
+            }
+        }
+        return nil
     }
 
     func handleDragChanged(location: CGPoint, viewHeight: CGFloat, settings: PetSettings, store: PawkeeStore) {
@@ -530,10 +732,9 @@ final class PlaygroundSimulation {
                     return
                 }
             }
-            let petRect = CGRect(x: engine.position.x, y: engine.position.y, width: engine.petSize, height: engine.petSize)
-            if petRect.contains(phys) {
-                pendingPetDrag = true
-                dragOffset = CGPoint(x: phys.x - engine.position.x, y: phys.y - engine.position.y)
+            if let hitID = hitTestPet(at: phys), let eng = engines[hitID] {
+                pendingDragPetID = hitID
+                dragOffset = CGPoint(x: phys.x - eng.position.x, y: phys.y - eng.position.y)
                 return
             }
             if settings.behaviorMode == .followMouse {
@@ -545,7 +746,7 @@ final class PlaygroundSimulation {
         let moveDist = hypot(location.x - (dragStartLocation?.x ?? location.x), location.y - (dragStartLocation?.y ?? location.y))
         maxDragDistance = max(maxDragDistance, moveDist)
 
-        // Only escalate a touch on the pet/toy into an actual drag once the finger moves >= 10pt
+        // Only escalate a touch on a pet/toy into an actual drag once the finger moves >= 10pt
         // so quick taps never knock the pet off shelves or trigger duplicate clicks!
         if pendingToyDrag && !isDraggingToy && moveDist >= 10 {
             pendingToyDrag = false
@@ -556,11 +757,11 @@ final class PlaygroundSimulation {
                 activeToy = toy
                 haptic(.light)
             }
-        } else if pendingPetDrag && !isDraggingPet && moveDist >= 10 {
-            pendingPetDrag = false
-            isDraggingPet = true
+        } else if let petID = pendingDragPetID, draggedPetID == nil, moveDist >= 10 {
+            pendingDragPetID = nil
+            draggedPetID = petID
             lastTouchTime = now
-            engine.beginDrag()
+            engines[petID]?.beginDrag()
             haptic(.medium)
         }
 
@@ -571,19 +772,23 @@ final class PlaygroundSimulation {
             let half = toy.size * 0.5
             toy.updateDrag(to: CGPoint(x: phys.x - half, y: phys.y - half), dt: dt)
             activeToy = toy
-        } else if isDraggingPet {
-            engine.updateDrag(to: CGPoint(x: phys.x - dragOffset.x, y: phys.y - dragOffset.y), dt: dt)
-        } else if !pendingPetDrag && !pendingToyDrag {
+        } else if let petID = draggedPetID {
+            engines[petID]?.updateDrag(to: CGPoint(x: phys.x - dragOffset.x, y: phys.y - dragOffset.y), dt: dt)
+        } else if pendingDragPetID == nil && !pendingToyDrag {
             if settings.behaviorMode == .followMouse {
                 touchTarget = phys
             }
-            let petRect = CGRect(x: engine.position.x, y: engine.position.y, width: engine.petSize, height: engine.petSize)
-            if petRect.contains(phys), petting.recordHover(at: phys, timestamp: now) {
-                let ev = engine.handlePetted()
-                if settings.showParticles { emitParticles(ev) }
-                SoundAndHapticsEngine.shared.playPurr()
-                SoundAndHapticsEngine.shared.playPurrChime()
-                store.recordPetted()
+            if let hitID = hitTestPet(at: phys) {
+                var detector = pettings[hitID] ?? PettingDetector()
+                if detector.recordHover(at: phys, timestamp: now), var eng = engines[hitID] {
+                    let ev = eng.handlePetted()
+                    engines[hitID] = eng
+                    if settings.showParticles { emitParticles(ev, from: eng) }
+                    SoundAndHapticsEngine.shared.playPurr()
+                    SoundAndHapticsEngine.shared.playPurrChime()
+                    store.recordPetted()
+                }
+                pettings[hitID] = detector
             }
         }
     }
@@ -592,7 +797,7 @@ final class PlaygroundSimulation {
         guard !isPaused else {
             dragStartLocation = nil
             maxDragDistance = 0
-            pendingPetDrag = false
+            pendingDragPetID = nil
             pendingToyDrag = false
             return
         }
@@ -603,10 +808,10 @@ final class PlaygroundSimulation {
         }
         let endDist = dragStartLocation.map { hypot(location.x - $0.x, location.y - $0.y) } ?? 0
         let totalTravel = max(maxDragDistance, endDist)
-        let wasTap = !isDraggingToy && !isDraggingPet && totalTravel < 10
+        let wasTap = !isDraggingToy && draggedPetID == nil && totalTravel < 10
         dragStartLocation = nil
         maxDragDistance = 0
-        pendingPetDrag = false
+        pendingDragPetID = nil
         pendingToyDrag = false
 
         if isDraggingToy {
@@ -614,9 +819,9 @@ final class PlaygroundSimulation {
             activeToy?.endDrag()
             return
         }
-        if isDraggingPet {
-            isDraggingPet = false
-            engine.endDrag()
+        if let petID = draggedPetID {
+            draggedPetID = nil
+            engines[petID]?.endDrag()
             return
         }
         if wasTap {
@@ -640,10 +845,10 @@ final class PlaygroundSimulation {
             return
         }
 
-        let petRect = CGRect(x: engine.position.x, y: engine.position.y, width: engine.petSize, height: engine.petSize)
-        if petRect.contains(phys) {
-            let ev = engine.handleClick()
-            if settings.showParticles { emitParticles(ev) }
+        if let hitID = hitTestPet(at: phys), var eng = engines[hitID] {
+            let ev = eng.handleClick()
+            engines[hitID] = eng
+            if settings.showParticles { emitParticles(ev, from: eng) }
             SoundAndHapticsEngine.shared.playHop()
             SoundAndHapticsEngine.shared.playPurr()
             store.recordPetted()
@@ -652,9 +857,9 @@ final class PlaygroundSimulation {
         }
     }
 
-    private func emitParticles(_ events: [PetInteractionEvent]) {
-        let cx = engine.position.x + engine.petSize * 0.5
-        let cy = engine.position.y + engine.petSize
+    private func emitParticles(_ events: [PetInteractionEvent], from eng: PetBehaviorEngine) {
+        let cx = eng.position.x + eng.petSize * 0.5
+        let cy = eng.position.y + eng.petSize
         for ev in events {
             let sym: String?
             switch ev {
@@ -710,10 +915,34 @@ struct PlaygroundView: View {
     @State private var wallpaperItem: PhotosPickerItem?
     @State private var customWallpaper: Image?
     @State private var showCareSheet = false
+    #if os(iOS)
+    @State private var isCameraMode = false
+    @State private var isPlaygroundVisible = true
+    @State private var motionController = MotionController()
+    #endif
+
+    private var isLiveCameraActive: Bool {
+        #if os(iOS)
+        isCameraMode && isPlaygroundVisible
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         ZStack {
-            // Optional user wallpaper behind the interactive canvas
+            // Optional live camera Photo Booth OR user wallpaper behind the interactive canvas
+            #if os(iOS)
+            if isCameraMode && isPlaygroundVisible {
+                CameraBackdropView()
+            } else if let customWallpaper {
+                customWallpaper
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+                    .overlay(Color.black.opacity(0.18))
+            }
+            #else
             if let customWallpaper {
                 customWallpaper
                     .resizable()
@@ -721,6 +950,7 @@ struct PlaygroundView: View {
                     .ignoresSafeArea()
                     .overlay(Color.black.opacity(0.18))
             }
+            #endif
 
             // VStack guarantees the pet floor is ALWAYS cleanly above the bottom action dock!
             VStack(spacing: 0) {
@@ -728,17 +958,17 @@ struct PlaygroundView: View {
                     GeometryReader { geo in
                         TimelineView(.animation) { timeline in
                             Canvas { ctx, size in
-                                if customWallpaper == nil {
+                                if !isLiveCameraActive && customWallpaper == nil {
                                     drawRoomBackdrop(in: &ctx, size: size, theme: theme)
                                 }
-                                drawShelves(in: &ctx, size: size, shelves: sim.engine.perchSurfaces, theme: theme)
+                                drawShelves(in: &ctx, size: size, shelves: sim.perchSurfaces, theme: theme, isCameraMode: isLiveCameraActive)
 
                                 if let toy = sim.activeToy, toy.isActive {
                                     PawkeeRenderer.drawToy(in: &ctx, toy: toy, viewHeight: size.height)
                                 }
 
                                 drawBubbles(in: &ctx, size: size)
-                                drawPet(in: &ctx, size: size)
+                                drawPets(in: &ctx, size: size)
                                 drawLaser(in: &ctx, size: size)
 
                                 for p in sim.particles {
@@ -750,7 +980,12 @@ struct PlaygroundView: View {
                                 }
                             }
                             .onChange(of: timeline.date) { _, newDate in
-                                sim.step(at: newDate, settings: store.settings, store: store)
+                                #if os(iOS)
+                                let tilt = store.settings.isMotionPhysicsEnabled ? motionController.tiltX : 0
+                                #else
+                                let tilt: CGFloat = 0
+                                #endif
+                                sim.step(at: newDate, settings: store.settings, store: store, tiltX: tilt)
                             }
                         }
                         .contentShape(Rectangle())
@@ -774,6 +1009,22 @@ struct PlaygroundView: View {
                             sim.liveActivityEnabled = LiveActivityManager.shared.isActive
                             loadSavedWallpaperIfNeeded()
                             consumePendingToyIfNeeded(for: geo.size)
+                            consumePendingToggleSleepIfNeeded()
+                            #if os(iOS)
+                            isPlaygroundVisible = true
+                            motionController.onShake = {
+                                sim.handleShake(settings: store.settings)
+                            }
+                            if store.settings.isMotionPhysicsEnabled {
+                                motionController.start()
+                            }
+                            #endif
+                        }
+                        .onDisappear {
+                            #if os(iOS)
+                            isPlaygroundVisible = false
+                            motionController.stop()
+                            #endif
                         }
                         .onChange(of: geo.size) { _, newSize in
                             sim.updateBounds(newSize)
@@ -781,12 +1032,22 @@ struct PlaygroundView: View {
                         }
                         .onChange(of: store.settings) { _, newSettings in
                             sim.applySettings(newSettings)
+                            #if os(iOS)
+                            if newSettings.isMotionPhysicsEnabled {
+                                motionController.start()
+                            } else {
+                                motionController.stop()
+                            }
+                            #endif
                         }
                         .onChange(of: store.selectedProfile.id) { _, _ in
                             sim.refreshLiveActivityIfNeeded(for: store.selectedProfile, store: store)
                         }
                         .onChange(of: store.pendingToySpawn) { _, _ in
                             consumePendingToyIfNeeded(for: geo.size)
+                        }
+                        .onChange(of: store.pendingToggleSleep) { _, _ in
+                            consumePendingToggleSleepIfNeeded()
                         }
                         .onChange(of: theme) { _, newTheme in
                             newTheme.save()
@@ -842,6 +1103,12 @@ struct PlaygroundView: View {
         sim.spawnToy(toy)
     }
 
+    private func consumePendingToggleSleepIfNeeded() {
+        guard store.pendingToggleSleep else { return }
+        store.pendingToggleSleep = false
+        sim.toggleSleep()
+    }
+
     private func loadSavedWallpaperIfNeeded() {
         guard customWallpaper == nil else { return }
         guard let data = try? Data(contentsOf: store.wallpaperURL) else { return }
@@ -858,6 +1125,7 @@ struct PlaygroundView: View {
 
     private func applyAndPersistWallpaper(data: Data) {
         #if os(iOS)
+        isCameraMode = false
         guard let uiImg = UIImage(data: data) else { return }
         customWallpaper = Image(uiImage: uiImg)
         let pngData = uiImg.pngData() ?? data
@@ -892,6 +1160,11 @@ struct PlaygroundView: View {
                     Text(store.selectedProfile.name)
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
+                    if store.activeProfiles.count > 1 {
+                        Text("+\(store.activeProfiles.count - 1)")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
                     Text("·")
                         .foregroundStyle(.secondary)
                     Text("Lv.\(store.careState.bondLevel)")
@@ -911,8 +1184,30 @@ struct PlaygroundView: View {
 
             Spacer()
 
+            #if os(iOS)
+            // Offline Live Camera Photo Booth Toggle
+            Button {
+                isCameraMode.toggle()
+                SoundAndHapticsEngine.shared.playImpact(.light)
+            } label: {
+                Image(systemName: "camera.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isCameraMode ? .white : .primary)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        isCameraMode ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.ultraThinMaterial),
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isCameraMode ? "Exit Camera Photo Booth" : "Live Camera Photo Booth")
+            #endif
+
             // Cycle Room Theme
             Button {
+                #if os(iOS)
+                isCameraMode = false
+                #endif
                 resetWallpaper()
                 let all = RoomTheme.allCases
                 if let idx = all.firstIndex(of: theme) {
@@ -926,6 +1221,7 @@ struct PlaygroundView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
             .buttonStyle(.plain)
+            .help("Room Theme: \(theme.rawValue)")
 
             // Custom Wallpaper Picker (e.g. your iPhone Home Screen screenshot or photo!)
             PhotosPicker(selection: $wallpaperItem, matching: .images) {
@@ -1011,7 +1307,7 @@ struct PlaygroundView: View {
             .menuStyle(.borderlessButton)
 
             dockButton(
-                title: sim.engine.state == .sleeping ? "Wake" : "Nap",
+                title: sim.allPetsSleeping ? "Wake" : "Nap",
                 icon: "moon.zzz.fill",
                 tint: .indigo,
                 prominent: false
@@ -1192,10 +1488,185 @@ struct PlaygroundView: View {
                     endPoint: CGPoint(x: 0, y: grassRect.maxY)
                 )
             )
+
+        case .autoSky:
+            drawAutoSkyBackdrop(in: &ctx, size: size)
         }
     }
 
-    private func drawShelves(in ctx: inout GraphicsContext, size: CGSize, shelves: [CGRect], theme: RoomTheme) {
+    private func drawAutoSkyBackdrop(in ctx: inout GraphicsContext, size: CGSize) {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        let hour = Double(comps.hour ?? 12) + Double(comps.minute ?? 0) / 60.0
+        let full = Path(CGRect(origin: .zero, size: size))
+
+        // Keyframe palettes: Sunrise (06-09), Sunny Day (09-17), Golden Sunset (17-20), Starry Midnight (20-06)
+        struct SkyPalette {
+            let top: (Double, Double, Double)
+            let mid: (Double, Double, Double)
+            let bottom: (Double, Double, Double)
+            let floorTop: (Double, Double, Double)
+            let floorBottom: (Double, Double, Double)
+            let starAlpha: Double
+            let cloudAlpha: Double
+        }
+
+        let sunrise = SkyPalette(
+            top: (0.28, 0.34, 0.62),
+            mid: (0.86, 0.52, 0.52),
+            bottom: (0.99, 0.78, 0.52),
+            floorTop: (0.42, 0.28, 0.20),
+            floorBottom: (0.26, 0.17, 0.12),
+            starAlpha: 0.12,
+            cloudAlpha: 0.45
+        )
+        let sunnyDay = SkyPalette(
+            top: (0.30, 0.64, 0.96),
+            mid: (0.54, 0.80, 0.99),
+            bottom: (0.78, 0.92, 0.98),
+            floorTop: (0.32, 0.70, 0.35),
+            floorBottom: (0.20, 0.50, 0.24),
+            starAlpha: 0.0,
+            cloudAlpha: 0.72
+        )
+        let sunset = SkyPalette(
+            top: (0.18, 0.18, 0.44),
+            mid: (0.76, 0.34, 0.42),
+            bottom: (0.98, 0.64, 0.34),
+            floorTop: (0.36, 0.22, 0.18),
+            floorBottom: (0.20, 0.13, 0.12),
+            starAlpha: 0.24,
+            cloudAlpha: 0.35
+        )
+        let midnight = SkyPalette(
+            top: (0.04, 0.06, 0.14),
+            mid: (0.09, 0.11, 0.24),
+            bottom: (0.15, 0.13, 0.29),
+            floorTop: (0.14, 0.14, 0.24),
+            floorBottom: (0.09, 0.09, 0.16),
+            starAlpha: 0.62,
+            cloudAlpha: 0.0
+        )
+
+        func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
+            a + (b - a) * max(0, min(1, t))
+        }
+        func lerpColor(_ a: (Double, Double, Double), _ b: (Double, Double, Double), _ t: Double) -> Color {
+            Color(red: lerp(a.0, b.0, t), green: lerp(a.1, b.1, t), blue: lerp(a.2, b.2, t))
+        }
+
+        let from: SkyPalette
+        let to: SkyPalette
+        let blend: Double
+        if hour >= 6.0 && hour < 7.0 {
+            from = midnight
+            to = sunrise
+            blend = hour - 6.0
+        } else if hour >= 7.0 && hour < 9.0 {
+            from = sunrise
+            to = sunnyDay
+            blend = (hour - 7.0) / 2.0
+        } else if hour >= 9.0 && hour < 17.0 {
+            from = sunnyDay
+            to = sunnyDay
+            blend = 0
+        } else if hour >= 17.0 && hour < 18.5 {
+            from = sunnyDay
+            to = sunset
+            blend = (hour - 17.0) / 1.5
+        } else if hour >= 18.5 && hour < 20.0 {
+            from = sunset
+            to = midnight
+            blend = (hour - 18.5) / 1.5
+        } else {
+            from = midnight
+            to = midnight
+            blend = 0
+        }
+
+        ctx.fill(
+            full,
+            with: .linearGradient(
+                Gradient(colors: [
+                    lerpColor(from.top, to.top, blend),
+                    lerpColor(from.mid, to.mid, blend),
+                    lerpColor(from.bottom, to.bottom, blend)
+                ]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: size.height)
+            )
+        )
+
+        // Stars at night / twilight
+        let starAlpha = lerp(from.starAlpha, to.starAlpha, blend)
+        if starAlpha > 0.02 {
+            for i in 0..<24 {
+                let sx = CGFloat((i * 73 + 29) % 100) / 100.0 * size.width
+                let sy = CGFloat((i * 41 + 17) % 52) / 100.0 * size.height + 46
+                let sr: CGFloat = (i % 3 == 0) ? 2.4 : 1.5
+                ctx.fill(Path(ellipseIn: CGRect(x: sx, y: sy, width: sr, height: sr)), with: .color(.white.opacity(starAlpha)))
+            }
+        }
+
+        // Sun (06-20) or Moon (20-06)
+        if hour >= 6.0 && hour < 20.0 {
+            let dayProgress = (hour - 6.0) / 14.0
+            let sunX = size.width * CGFloat(0.16 + 0.68 * dayProgress)
+            let arcHeight = sin(dayProgress * .pi)
+            let sunY = size.height * CGFloat(0.32 - 0.16 * arcHeight)
+            let sunCenter = CGPoint(x: sunX, y: sunY)
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: sunX - 58, y: sunY - 58, width: 116, height: 116)),
+                with: .radialGradient(
+                    Gradient(colors: [Color(red: 1.0, green: 0.94, blue: 0.68).opacity(0.42), .clear]),
+                    center: sunCenter,
+                    startRadius: 10,
+                    endRadius: 58
+                )
+            )
+            ctx.fill(Path(ellipseIn: CGRect(x: sunX - 20, y: sunY - 20, width: 40, height: 40)), with: .color(Color(red: 1.0, green: 0.95, blue: 0.72)))
+        } else {
+            let moonCenter = CGPoint(x: size.width * 0.78, y: size.height * 0.16)
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: moonCenter.x - 52, y: moonCenter.y - 52, width: 104, height: 104)),
+                with: .radialGradient(
+                    Gradient(colors: [Color(red: 0.98, green: 0.95, blue: 0.78).opacity(0.30), .clear]),
+                    center: moonCenter,
+                    startRadius: 10,
+                    endRadius: 52
+                )
+            )
+            ctx.fill(Path(ellipseIn: CGRect(x: moonCenter.x - 20, y: moonCenter.y - 20, width: 40, height: 40)), with: .color(Color(red: 0.99, green: 0.96, blue: 0.82)))
+        }
+
+        // Soft clouds during daytime
+        let cloudAlpha = lerp(from.cloudAlpha, to.cloudAlpha, blend)
+        if cloudAlpha > 0.05 {
+            for (cx, cy, cw) in [(size.width * 0.24, size.height * 0.20, 92.0), (size.width * 0.74, size.height * 0.26, 108.0)] {
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - cw * 0.5, y: cy, width: cw, height: 30)), with: .color(.white.opacity(cloudAlpha * 0.85)))
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - cw * 0.3, y: cy - 13, width: cw * 0.6, height: 30)), with: .color(.white.opacity(cloudAlpha)))
+            }
+        }
+
+        // Floor
+        let floorH: CGFloat = 52
+        let floorRect = CGRect(x: 0, y: size.height - floorH, width: size.width, height: floorH)
+        ctx.fill(
+            Path(floorRect),
+            with: .linearGradient(
+                Gradient(colors: [
+                    lerpColor(from.floorTop, to.floorTop, blend),
+                    lerpColor(from.floorBottom, to.floorBottom, blend)
+                ]),
+                startPoint: CGPoint(x: 0, y: floorRect.minY),
+                endPoint: CGPoint(x: 0, y: floorRect.maxY)
+            )
+        )
+    }
+
+    private func drawShelves(in ctx: inout GraphicsContext, size: CGSize, shelves: [CGRect], theme: RoomTheme, isCameraMode: Bool) {
+        let currentHour = Calendar.current.component(.hour, from: Date())
+        let isNightAutoSky = (theme == .autoSky && (currentHour >= 20 || currentHour < 6))
+
         for (idx, shelf) in shelves.enumerated() {
             let screenY = size.height - shelf.maxY
             let rect = CGRect(x: shelf.minX, y: screenY, width: shelf.width, height: shelf.height)
@@ -1203,7 +1674,7 @@ struct PlaygroundView: View {
 
             // Drop shadow under shelf
             let shadowRect = rect.offsetBy(dx: 0, dy: 6)
-            ctx.fill(Path(roundedRect: shadowRect, cornerRadius: 8), with: .color(.black.opacity(0.24)))
+            ctx.fill(Path(roundedRect: shadowRect, cornerRadius: 8), with: .color(.black.opacity(isCameraMode ? 0.16 : 0.24)))
 
             // Wall brackets
             let b1 = CGRect(x: rect.minX + 20, y: rect.maxY - 2, width: 7, height: 14)
@@ -1213,11 +1684,21 @@ struct PlaygroundView: View {
 
             // Shelf plank fill
             let plankColors: [Color]
-            switch theme {
-            case .cozyLoft, .sunnyPark:
-                plankColors = [Color(red: 0.66, green: 0.45, blue: 0.28), Color(red: 0.48, green: 0.31, blue: 0.18)]
-            case .midnight:
-                plankColors = [Color.white.opacity(0.22), Color.white.opacity(0.10)]
+            if isCameraMode {
+                plankColors = [Color.white.opacity(0.34), Color.white.opacity(0.16)]
+            } else {
+                switch theme {
+                case .cozyLoft, .sunnyPark:
+                    plankColors = [Color(red: 0.66, green: 0.45, blue: 0.28), Color(red: 0.48, green: 0.31, blue: 0.18)]
+                case .midnight:
+                    plankColors = [Color.white.opacity(0.22), Color.white.opacity(0.10)]
+                case .autoSky:
+                    if isNightAutoSky {
+                        plankColors = [Color.white.opacity(0.22), Color.white.opacity(0.10)]
+                    } else {
+                        plankColors = [Color(red: 0.66, green: 0.45, blue: 0.28), Color(red: 0.48, green: 0.31, blue: 0.18)]
+                    }
+                }
             }
             ctx.fill(
                 rounded,
@@ -1240,8 +1721,14 @@ struct PlaygroundView: View {
         }
     }
 
-    private func drawPet(in ctx: inout GraphicsContext, size: CGSize) {
-        let eng = sim.engine
+    private func drawPets(in ctx: inout GraphicsContext, size: CGSize) {
+        for profile in store.activeProfiles {
+            guard let eng = sim.engines[profile.id] else { continue }
+            drawSinglePet(profile: profile, eng: eng, in: &ctx, size: size)
+        }
+    }
+
+    private func drawSinglePet(profile: PetProfile, eng: PetBehaviorEngine, in ctx: inout GraphicsContext, size: CGSize) {
         let petSize = eng.petSize
         let left = eng.position.x
         let top = size.height - (eng.position.y + petSize)
@@ -1289,12 +1776,12 @@ struct PlaygroundView: View {
         petCtx.scaleBy(x: sx, y: sy)
         petCtx.translateBy(x: -petSize * 0.5, y: -petSize)
 
-        let profile = store.selectedProfile
         if let cg = selectSprite(for: profile, engine: eng) {
             let img = Image(decorative: cg, scale: 1.0)
             petCtx.draw(img, in: CGRect(x: 0, y: 0, width: petSize, height: petSize))
         } else {
-            PawkeeRenderer.drawMochi(
+            PawkeeRenderer.drawBuiltInPet(
+                id: profile.id,
                 in: &petCtx,
                 size: petSize,
                 animationPhase: eng.animationPhase,
@@ -1305,8 +1792,9 @@ struct PlaygroundView: View {
         PawkeeRenderer.drawAccessory(
             in: &petCtx,
             size: petSize,
-            accessory: store.careState.equippedAccessory,
-            isBuiltIn: profile.isBuiltIn
+            accessory: store.equippedAccessory(for: profile.id),
+            isBuiltIn: profile.isBuiltIn,
+            profileID: profile.id
         )
     }
 

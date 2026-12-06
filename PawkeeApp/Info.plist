@@ -66,6 +66,8 @@
 	<true/>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Pawkee uses your camera locally on-device for Live Photo Booth mode so your animated pets can play on your real desk. Zero photos or video ever leave your device.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pawkee imports your pet photos and sprite sheets locally on-device with zero network uploads.</string>
 	<key>UIApplicationSceneManifest</key>

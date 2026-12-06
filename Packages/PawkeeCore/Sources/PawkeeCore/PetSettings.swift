@@ -39,11 +39,14 @@ public struct PetSettings: Codable, Equatable, Sendable {
     public var enableHaptics: Bool?
     /// Play subtle offline procedural sound effects (hop, bounce, crunch, pop, purr chime).
     public var soundEffectsEnabled: Bool?
+    /// Enable CoreMotion tilt gravity & shake-to-play physics on iOS.
+    public var motionPhysicsEnabled: Bool?
 
     public static let minPetSize: Double = 64
     public static let maxPetSize: Double = 280
     public static let minSpeed: Double = 30
     public static let maxSpeed: Double = 300
+    public static let maxActivePets: Int = 3
 
     public init(
         selectedPetID: UUID = PetProfile.builtInDefaultID,
@@ -57,10 +60,11 @@ public struct PetSettings: Codable, Equatable, Sendable {
         perchOnWindows: Bool = true,
         autonomousLivingMode: Bool = true,
         enableHaptics: Bool = true,
-        soundEffectsEnabled: Bool = true
+        soundEffectsEnabled: Bool = true,
+        motionPhysicsEnabled: Bool = true
     ) {
         self.selectedPetID = selectedPetID
-        self.activePetIDs = activePetIDs ?? [selectedPetID]
+        self.activePetIDs = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
         self.petSize = Self.clamp(petSize, min: Self.minPetSize, max: Self.maxPetSize)
         self.movementSpeed = Self.clamp(movementSpeed, min: Self.minSpeed, max: Self.maxSpeed)
         self.behaviorMode = behaviorMode
@@ -71,14 +75,12 @@ public struct PetSettings: Codable, Equatable, Sendable {
         self.autonomousLivingMode = autonomousLivingMode
         self.enableHaptics = enableHaptics
         self.soundEffectsEnabled = soundEffectsEnabled
+        self.motionPhysicsEnabled = motionPhysicsEnabled
     }
 
-    /// Resolved list of active pet IDs on desktop (always at least 1).
+    /// Resolved list of active pet IDs on desktop (always at least 1, capped at `maxActivePets`).
     public var resolvedActivePetIDs: [UUID] {
-        if let ids = activePetIDs, !ids.isEmpty {
-            return ids
-        }
-        return [selectedPetID]
+        Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
     }
 
     public var isPerchOnWindowsEnabled: Bool {
@@ -101,12 +103,15 @@ public struct PetSettings: Codable, Equatable, Sendable {
         set { soundEffectsEnabled = newValue }
     }
 
+    public var isMotionPhysicsEnabled: Bool {
+        get { motionPhysicsEnabled ?? true }
+        set { motionPhysicsEnabled = newValue }
+    }
+
     public mutating func sanitize() {
         petSize = Self.clamp(petSize, min: Self.minPetSize, max: Self.maxPetSize)
         movementSpeed = Self.clamp(movementSpeed, min: Self.minSpeed, max: Self.maxSpeed)
-        if activePetIDs == nil || activePetIDs?.isEmpty == true {
-            activePetIDs = [selectedPetID]
-        }
+        activePetIDs = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
         if perchOnWindows == nil {
             perchOnWindows = true
         }
@@ -119,6 +124,26 @@ public struct PetSettings: Codable, Equatable, Sendable {
         if soundEffectsEnabled == nil {
             soundEffectsEnabled = true
         }
+        if motionPhysicsEnabled == nil {
+            motionPhysicsEnabled = true
+        }
+    }
+
+    private static func normalizeActivePetIDs(_ ids: [UUID]?, fallback: UUID) -> [UUID] {
+        guard let ids, !ids.isEmpty else {
+            return [fallback]
+        }
+        var seen = Set<UUID>()
+        var result: [UUID] = []
+        for id in ids {
+            if seen.insert(id).inserted {
+                result.append(id)
+                if result.count >= maxActivePets {
+                    break
+                }
+            }
+        }
+        return result.isEmpty ? [fallback] : result
     }
 
     private static func clamp(_ value: Double, min lower: Double, max upper: Double) -> Double {

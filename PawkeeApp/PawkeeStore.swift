@@ -24,11 +24,13 @@ final class PawkeeStore {
     var careState: PetCareState = PetCareState()
     var selectedTab: PawkeeTab = .playground
     var pendingToySpawn: PetToyKind?
+    var pendingToggleSleep = false
     var isImporting = false
     var statusMessage: String?
     var errorMessage: String?
 
     private var imageCache: [String: CGImage] = [:]
+    private var accessoryCache: [UUID: PetAccessory] = [:]
 
     var wallpaperURL: URL {
         storage.baseDirectory.appendingPathComponent("wallpaper.png")
@@ -43,16 +45,60 @@ final class PawkeeStore {
             settings.selectedPetID = PetProfile.builtInDefaultID
             saveSettings()
         }
+        let validIDs = Set(profiles.map(\.id))
+        let filteredActive = settings.resolvedActivePetIDs.filter { validIDs.contains($0) }
+        var needsSave = false
+        if filteredActive.isEmpty || filteredActive != settings.activePetIDs {
+            settings.activePetIDs = filteredActive.isEmpty ? [settings.selectedPetID] : filteredActive
+            needsSave = true
+        }
+        if let firstActive = settings.resolvedActivePetIDs.first, !settings.resolvedActivePetIDs.contains(settings.selectedPetID) {
+            settings.selectedPetID = firstActive
+            needsSave = true
+        }
+        if needsSave {
+            saveSettings()
+        }
         SoundAndHapticsEngine.shared.applySettings(
             soundEnabled: settings.isSoundEffectsEnabled,
             hapticsEnabled: settings.isHapticsEnabled
         )
         loadCareStateForSelectedPet()
+        refreshAccessoryCache()
         syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
     }
 
     var selectedProfile: PetProfile {
         profiles.first(where: { $0.id == settings.selectedPetID }) ?? PetProfile.builtInDefault
+    }
+
+    var activeProfiles: [PetProfile] {
+        let byID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let resolved = settings.resolvedActivePetIDs.compactMap { byID[$0] }
+        return resolved.isEmpty ? [selectedProfile] : resolved
+    }
+
+    func isPetActive(_ id: UUID) -> Bool {
+        settings.resolvedActivePetIDs.contains(id)
+    }
+
+    func equippedAccessory(for petID: UUID) -> PetAccessory {
+        if petID == settings.selectedPetID {
+            return careState.equippedAccessory
+        }
+        return accessoryCache[petID] ?? .none
+    }
+
+    private func refreshAccessoryCache() {
+        var next: [UUID: PetAccessory] = [:]
+        for id in settings.resolvedActivePetIDs {
+            if id == settings.selectedPetID {
+                next[id] = careState.equippedAccessory
+            } else {
+                next[id] = storage.loadCareState(for: id).equippedAccessory
+            }
+        }
+        accessoryCache = next
     }
 
     func saveSettings() {
@@ -114,15 +160,52 @@ final class PawkeeStore {
     @discardableResult
     func equipAccessory(_ accessory: PetAccessory) -> Bool {
         guard careState.equipAccessory(accessory) else { return false }
+        accessoryCache[settings.selectedPetID] = accessory
         saveCareState()
         return true
+    }
+
+    func toggleActivePet(_ id: UUID) {
+        guard profiles.contains(where: { $0.id == id }) else { return }
+        var active = settings.resolvedActivePetIDs
+        if let idx = active.firstIndex(of: id) {
+            guard active.count > 1 else { return }
+            active.remove(at: idx)
+            settings.activePetIDs = active
+            if settings.selectedPetID == id {
+                settings.selectedPetID = active.first ?? PetProfile.builtInDefaultID
+            }
+        } else {
+            guard active.count < PetSettings.maxActivePets else { return }
+            active.append(id)
+            settings.activePetIDs = active
+            settings.selectedPetID = id
+        }
+        saveSettings()
+        loadCareStateForSelectedPet()
+        refreshAccessoryCache()
+        syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
+        let profile = selectedProfile
+        Task { @MainActor in
+            await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
+        }
     }
 
     func selectPet(_ id: UUID) {
         guard profiles.contains(where: { $0.id == id }) else { return }
         settings.selectedPetID = id
+        var active = settings.resolvedActivePetIDs
+        if !active.contains(id) {
+            if active.count < PetSettings.maxActivePets {
+                active.append(id)
+            } else {
+                active[active.count - 1] = id
+            }
+            settings.activePetIDs = active
+        }
         saveSettings()
         loadCareStateForSelectedPet()
+        refreshAccessoryCache()
         syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
         let profile = selectedProfile
         Task { @MainActor in
@@ -132,7 +215,7 @@ final class PawkeeStore {
 
     func renamePet(id: UUID, to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, id != PetProfile.builtInDefaultID else { return }
+        guard !trimmed.isEmpty, !PetProfile.builtInIDs.contains(id) else { return }
         guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
         profiles[index].name = trimmed
         do {
@@ -154,11 +237,17 @@ final class PawkeeStore {
         do {
             try storage.deletePet(id: id)
             profiles = storage.loadProfiles()
-            if settings.selectedPetID == id {
-                settings.selectedPetID = PetProfile.builtInDefaultID
-                saveSettings()
-                loadCareStateForSelectedPet()
+            var active = settings.resolvedActivePetIDs.filter { $0 != id }
+            if active.isEmpty {
+                active = [PetProfile.builtInDefaultID]
             }
+            settings.activePetIDs = active
+            if settings.selectedPetID == id {
+                settings.selectedPetID = active.first ?? PetProfile.builtInDefaultID
+            }
+            saveSettings()
+            loadCareStateForSelectedPet()
+            refreshAccessoryCache()
             imageCache.removeAll()
             syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
             let profile = selectedProfile

@@ -81,6 +81,14 @@ public struct PetProfile: Codable, Identifiable, Equatable, Sendable {
     }
 
     public static let builtInDefaultID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    public static let builtInBiscuitID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+    public static let builtInPipID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+
+    public static let builtInIDs: Set<UUID> = [
+        builtInDefaultID,
+        builtInBiscuitID,
+        builtInPipID
+    ]
 
     public static var builtInDefault: PetProfile {
         PetProfile(
@@ -92,5 +100,33 @@ public struct PetProfile: Codable, Identifiable, Equatable, Sendable {
             isBuiltIn: true,
             backgroundRemoved: true
         )
+    }
+
+    public static var builtInBiscuit: PetProfile {
+        PetProfile(
+            id: builtInBiscuitID,
+            name: "Biscuit",
+            imageFileName: nil,
+            poseFileNames: nil,
+            createdAt: Date(timeIntervalSince1970: 1),
+            isBuiltIn: true,
+            backgroundRemoved: true
+        )
+    }
+
+    public static var builtInPip: PetProfile {
+        PetProfile(
+            id: builtInPipID,
+            name: "Pip",
+            imageFileName: nil,
+            poseFileNames: nil,
+            createdAt: Date(timeIntervalSince1970: 2),
+            isBuiltIn: true,
+            backgroundRemoved: true
+        )
+    }
+
+    public static var builtInProfiles: [PetProfile] {
+        [builtInDefault, builtInBiscuit, builtInPip]
     }
 }

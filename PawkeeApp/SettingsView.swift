@@ -54,6 +54,12 @@ struct SettingsView: View {
                         get: { store.settings.isHapticsEnabled },
                         set: { store.settings.enableHaptics = $0 }
                     ))
+                    #if os(iOS)
+                    Toggle("Tilt Gravity & Shake-to-Play", isOn: Binding(
+                        get: { store.settings.isMotionPhysicsEnabled },
+                        set: { store.settings.motionPhysicsEnabled = $0 }
+                    ))
+                    #endif
                 }
 
                 Section {

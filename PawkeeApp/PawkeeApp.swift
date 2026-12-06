@@ -17,18 +17,35 @@ struct PawkeeApp: App {
         .defaultSize(width: 920, height: 640)
 
         MenuBarExtra("Pawkee", systemImage: "pawprint.fill") {
-            Text("Active Pet: \(store.selectedProfile.name)")
+            let activeNames = store.activeProfiles.map(\.name).joined(separator: ", ")
+            Text("Active: \(activeNames)")
             Divider()
+            Button("Throw Ball 🎾") {
+                store.selectedTab = .playground
+                store.pendingToySpawn = .ball
+            }
+            Button("Drop Treat 🦴") {
+                store.selectedTab = .playground
+                store.pendingToySpawn = .treat
+            }
+            Button("Toggle Nap / Wake 💤") {
+                store.selectedTab = .playground
+                store.pendingToggleSleep = true
+            }
+            Divider()
+            Text("Playground Pets (\(store.activeProfiles.count)/\(PetSettings.maxActivePets))")
             ForEach(store.profiles) { profile in
+                let isActive = store.isPetActive(profile.id)
                 Button {
-                    store.selectPet(profile.id)
+                    store.toggleActivePet(profile.id)
                 } label: {
-                    if store.settings.selectedPetID == profile.id {
+                    if isActive {
                         Label(profile.name, systemImage: "checkmark")
                     } else {
                         Text(profile.name)
                     }
                 }
+                .disabled((!isActive && store.activeProfiles.count >= PetSettings.maxActivePets) || (isActive && store.activeProfiles.count <= 1))
             }
             Divider()
             Button("Quit Pawkee") {
