@@ -39,41 +39,46 @@ enum RoomTheme: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class PlaygroundSimulation {
-    var engines: [UUID: PetBehaviorEngine] = [:]
-    var activePetIDs: [UUID] = [PetProfile.builtInDefaultID]
-    var primaryPetID: UUID = PetProfile.builtInDefaultID
-    var screenBounds: CGRect
-    var perchSurfaces: [CGRect] = []
-    var activeToy: PetToyEngine?
-    var particles: [FloatingParticle] = []
-    var bubbles: [FloatingBubble] = []
+    // High-frequency 60fps simulation state MUST be @ObservationIgnored so TimelineView/Canvas
+    // never triggers 60-120Hz full SwiftUI view-tree re-evaluations (which caused lag/black-screen freezes).
+    @ObservationIgnored var engines: [UUID: PetBehaviorEngine] = [:]
+    @ObservationIgnored var activePetIDs: [UUID] = [PetProfile.builtInDefaultID]
+    @ObservationIgnored var primaryPetID: UUID = PetProfile.builtInDefaultID
+    @ObservationIgnored var screenBounds: CGRect
+    @ObservationIgnored var perchSurfaces: [CGRect] = []
+    @ObservationIgnored var activeToy: PetToyEngine?
+    @ObservationIgnored var particles: [FloatingParticle] = []
+    @ObservationIgnored var bubbles: [FloatingBubble] = []
+    @ObservationIgnored var laserLocation: CGPoint?
+    @ObservationIgnored var laserTrail: [LaserTrailPoint] = []
+
+    // Only low-frequency HUD/button state is observed by SwiftUI!
     var isLaserActive = false
-    var laserLocation: CGPoint?
-    var laserTrail: [LaserTrailPoint] = []
     var isPaused = false
+    var isSleepingUI = false
     var liveActivityEnabled = false
     var liveActivityNotice: String?
     var statusLabel = "Exploring"
     var statusEmoji = "🐾"
 
-    private var pettings: [UUID: PettingDetector] = [:]
-    private var greetingCooldowns: [String: TimeInterval] = [:]
-    private var lastTick: Date?
-    private var lastTouchTime: TimeInterval = 0
-    private var dragStartLocation: CGPoint?
-    private var maxDragDistance: CGFloat = 0
-    private var pendingDragPetID: UUID?
-    private var pendingToyDrag = false
-    private var draggedPetID: UUID?
-    private var isDraggingToy = false
-    private var dragOffset: CGPoint = .zero
-    private var touchTarget: CGPoint?
-    private var hapticsEnabled = true
-    private var lastSyncedStatusKey = ""
-    private var napSecondsBuffer: TimeInterval = 0
-    private var laserPounceCooldown: TimeInterval = 0
-    private var laserMovedSincePounce = true
-    private var lastPouncedLaserLocation: CGPoint?
+    @ObservationIgnored private var pettings: [UUID: PettingDetector] = [:]
+    @ObservationIgnored private var greetingCooldowns: [String: TimeInterval] = [:]
+    @ObservationIgnored private var lastTick: Date?
+    @ObservationIgnored private var lastTouchTime: TimeInterval = 0
+    @ObservationIgnored private var dragStartLocation: CGPoint?
+    @ObservationIgnored private var maxDragDistance: CGFloat = 0
+    @ObservationIgnored private var pendingDragPetID: UUID?
+    @ObservationIgnored private var pendingToyDrag = false
+    @ObservationIgnored private var draggedPetID: UUID?
+    @ObservationIgnored private var isDraggingToy = false
+    @ObservationIgnored private var dragOffset: CGPoint = .zero
+    @ObservationIgnored private var touchTarget: CGPoint?
+    @ObservationIgnored private var hapticsEnabled = true
+    @ObservationIgnored private var lastSyncedStatusKey = ""
+    @ObservationIgnored private var napSecondsBuffer: TimeInterval = 0
+    @ObservationIgnored private var laserPounceCooldown: TimeInterval = 0
+    @ObservationIgnored private var laserMovedSincePounce = true
+    @ObservationIgnored private var lastPouncedLaserLocation: CGPoint?
 
     var primaryEngine: PetBehaviorEngine {
         engines[primaryPetID] ?? engines[activePetIDs.first ?? PetProfile.builtInDefaultID] ?? PetBehaviorEngine(screenBounds: screenBounds)
@@ -612,6 +617,11 @@ final class PlaygroundSimulation {
             bubbles = remainingBubbles
         }
 
+        let sleepingNow = allPetsSleeping
+        if isSleepingUI != sleepingNow {
+            isSleepingUI = sleepingNow
+        }
+
         // Cozy nap energy recharge (tracks primary pet)
         let primary = primaryEngine
         if primary.state == .sleeping {
@@ -956,8 +966,9 @@ struct PlaygroundView: View {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
                     GeometryReader { geo in
-                        TimelineView(.animation) { timeline in
+                        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                             Canvas { ctx, size in
+                                let _ = timeline.date
                                 if !isLiveCameraActive && customWallpaper == nil {
                                     drawRoomBackdrop(in: &ctx, size: size, theme: theme)
                                 }
@@ -1307,7 +1318,7 @@ struct PlaygroundView: View {
             .menuStyle(.borderlessButton)
 
             dockButton(
-                title: sim.allPetsSleeping ? "Wake" : "Nap",
+                title: sim.isSleepingUI ? "Wake" : "Nap",
                 icon: "moon.zzz.fill",
                 tint: .indigo,
                 prominent: false
@@ -1778,7 +1789,15 @@ struct PlaygroundView: View {
 
         if let cg = selectSprite(for: profile, engine: eng) {
             let img = Image(decorative: cg, scale: 1.0)
-            petCtx.draw(img, in: CGRect(x: 0, y: 0, width: petSize, height: petSize))
+            // Preserve exact natural aspect ratio and anchor paws cleanly to the bottom edge (never squish!)
+            let iw = max(1, CGFloat(cg.width))
+            let ih = max(1, CGFloat(cg.height))
+            let fitScale = min(petSize / iw, petSize / ih)
+            let drawW = iw * fitScale
+            let drawH = ih * fitScale
+            let drawX = (petSize - drawW) * 0.5
+            let drawY = petSize - drawH
+            petCtx.draw(img, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
         } else {
             PawkeeRenderer.drawBuiltInPet(
                 id: profile.id,
