@@ -63,8 +63,9 @@ public struct PetSettings: Codable, Equatable, Sendable {
         soundEffectsEnabled: Bool = true,
         motionPhysicsEnabled: Bool = true
     ) {
-        self.selectedPetID = selectedPetID
-        self.activePetIDs = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
+        let normalizedActive = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
+        self.activePetIDs = normalizedActive
+        self.selectedPetID = normalizedActive.contains(selectedPetID) ? selectedPetID : normalizedActive[0]
         self.petSize = Self.clamp(petSize, min: Self.minPetSize, max: Self.maxPetSize)
         self.movementSpeed = Self.clamp(movementSpeed, min: Self.minSpeed, max: Self.maxSpeed)
         self.behaviorMode = behaviorMode
@@ -111,7 +112,11 @@ public struct PetSettings: Codable, Equatable, Sendable {
     public mutating func sanitize() {
         petSize = Self.clamp(petSize, min: Self.minPetSize, max: Self.maxPetSize)
         movementSpeed = Self.clamp(movementSpeed, min: Self.minSpeed, max: Self.maxSpeed)
-        activePetIDs = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
+        let normalized = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
+        activePetIDs = normalized
+        if !normalized.contains(selectedPetID) {
+            selectedPetID = normalized[0]
+        }
         if perchOnWindows == nil {
             perchOnWindows = true
         }
@@ -127,6 +132,93 @@ public struct PetSettings: Codable, Equatable, Sendable {
         if motionPhysicsEnabled == nil {
             motionPhysicsEnabled = true
         }
+    }
+
+    /// Reconciles `activePetIDs` and `selectedPetID` against the set of existing saved pet IDs.
+    /// Removes stale/deleted IDs, deduplicates, caps at `maxActivePets`, and guarantees at least one valid active pet.
+    public mutating func reconcile(
+        validPetIDs: Set<UUID>,
+        fallbackID: UUID = PetProfile.builtInDefaultID
+    ) {
+        let effectiveFallback: UUID
+        if validPetIDs.contains(fallbackID) {
+            effectiveFallback = fallbackID
+        } else if validPetIDs.contains(selectedPetID) {
+            effectiveFallback = selectedPetID
+        } else {
+            effectiveFallback = fallbackID
+        }
+
+        let currentActive = Self.normalizeActivePetIDs(activePetIDs, fallback: selectedPetID)
+        let validActive = validPetIDs.isEmpty
+            ? currentActive
+            : currentActive.filter { validPetIDs.contains($0) }
+
+        if validActive.isEmpty {
+            activePetIDs = [effectiveFallback]
+            selectedPetID = effectiveFallback
+        } else {
+            activePetIDs = Array(validActive.prefix(Self.maxActivePets))
+            if !validActive.contains(selectedPetID) {
+                selectedPetID = validActive[0]
+            }
+        }
+        sanitize()
+    }
+
+    /// Toggles whether `id` is active on the playground.
+    /// Returns `true` if the active list changed, or `false` if blocked (last active pet or already at `maxActivePets`).
+    @discardableResult
+    public mutating func toggleActivePet(_ id: UUID) -> Bool {
+        var active = resolvedActivePetIDs
+        if let idx = active.firstIndex(of: id) {
+            guard active.count > 1 else { return false }
+            active.remove(at: idx)
+            activePetIDs = active
+            if selectedPetID == id {
+                selectedPetID = active[0]
+            }
+            sanitize()
+            return true
+        } else {
+            guard active.count < Self.maxActivePets else { return false }
+            active.append(id)
+            activePetIDs = active
+            selectedPetID = id
+            sanitize()
+            return true
+        }
+    }
+
+    /// Selects `id` as the primary pet, activating it (replacing the last slot if already at `maxActivePets`).
+    public mutating func selectPet(_ id: UUID) {
+        var active = resolvedActivePetIDs
+        if !active.contains(id) {
+            if active.count < Self.maxActivePets {
+                active.append(id)
+            } else {
+                active[active.count - 1] = id
+            }
+            activePetIDs = active
+        }
+        selectedPetID = id
+        sanitize()
+    }
+
+    /// Removes a deleted pet ID from `activePetIDs` and updates `selectedPetID` safely.
+    public mutating func removePet(
+        _ id: UUID,
+        fallbackID: UUID = PetProfile.builtInDefaultID
+    ) {
+        var active = resolvedActivePetIDs.filter { $0 != id }
+        if active.isEmpty {
+            active = [fallbackID]
+        }
+        activePetIDs = active
+        if selectedPetID == id || !active.contains(selectedPetID) {
+            selectedPetID = active[0]
+        }
+        sanitize()
     }
 
     private static func normalizeActivePetIDs(_ ids: [UUID]?, fallback: UUID) -> [UUID] {

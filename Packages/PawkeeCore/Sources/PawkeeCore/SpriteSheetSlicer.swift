@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 public enum SpriteSheetLayout: String, CaseIterable, Codable, Sendable, Identifiable {
     case grid4x2
     case grid4x3
+    case grid4x4
+    case grid4x5
     case grid3x2
     case grid2x2
 
@@ -13,7 +15,7 @@ public enum SpriteSheetLayout: String, CaseIterable, Codable, Sendable, Identifi
 
     public var columns: Int {
         switch self {
-        case .grid4x2, .grid4x3: return 4
+        case .grid4x2, .grid4x3, .grid4x4, .grid4x5: return 4
         case .grid3x2: return 3
         case .grid2x2: return 2
         }
@@ -21,6 +23,8 @@ public enum SpriteSheetLayout: String, CaseIterable, Codable, Sendable, Identifi
 
     public var rows: Int {
         switch self {
+        case .grid4x5: return 5
+        case .grid4x4: return 4
         case .grid4x3: return 3
         case .grid4x2, .grid3x2, .grid2x2: return 2
         }
@@ -28,10 +32,30 @@ public enum SpriteSheetLayout: String, CaseIterable, Codable, Sendable, Identifi
 
     public var displayName: String {
         switch self {
-        case .grid4x2: return "4×2 (8 Poses — Smooth Walk)"
+        case .grid4x5: return "4×5 (20 Poses — Director's Cut)"
+        case .grid4x4: return "4×4 (16 Poses — Ultra)"
         case .grid4x3: return "4×3 (12 Poses — Cinema)"
+        case .grid4x2: return "4×2 (8 Poses — Smooth Walk)"
         case .grid3x2: return "3×2 (6 Poses)"
         case .grid2x2: return "2×2 (4 Poses)"
+        }
+    }
+
+    /// Recommended output aspect ratio and pose breakdown shown in Studio UI.
+    public var poseSummary: String {
+        switch self {
+        case .grid4x5:
+            return "4:5 portrait • 4 Walk, 4 Run, Jump, Pounce, Climb, Held, Idle, Alert, Groom, Stretch, Happy, Purr, Eat, Sleep"
+        case .grid4x4:
+            return "1:1 square • 4 Walk, 4 Run, Jump, Pounce, Climb, Alert, Idle, Happy, Eat, Sleep"
+        case .grid4x3:
+            return "4:3 landscape • 4 Walk, 2 Run, Jump, Alert, Idle, Happy, Eat, Sleep"
+        case .grid4x2:
+            return "16:9 landscape • 4 Walk, Idle, Happy, Eat, Sleep"
+        case .grid3x2:
+            return "16:9 landscape • Idle, 2 Walk, Happy, Eat, Sleep"
+        case .grid2x2:
+            return "1:1 square • Idle, 2 Walk, Sleep"
         }
     }
 
@@ -45,6 +69,21 @@ public enum SpriteSheetLayout: String, CaseIterable, Codable, Sendable, Identifi
                 .walk1, .walk2, .walk3, .walk4,
                 .run1, .run2, .jump, .idle2,
                 .idle, .happy, .petted, .sleeping
+            ]
+        case .grid4x4:
+            return [
+                .walk1, .walk2, .walk3, .walk4,
+                .run1, .run2, .run3, .run4,
+                .jump, .pounce, .climb, .idle2,
+                .idle, .happy, .petted, .sleeping
+            ]
+        case .grid4x5:
+            return [
+                .walk1, .walk2, .walk3, .walk4,
+                .run1, .run2, .run3, .run4,
+                .jump, .pounce, .climb, .dragged,
+                .idle, .idle2, .groom, .stretch,
+                .happy, .love, .petted, .sleeping
             ]
         case .grid3x2:
             return [.idle, .walk1, .walk2, .happy, .petted, .sleeping]
@@ -119,6 +158,52 @@ public enum SpriteSheetPromptBuilder {
             - Row 3, Col 3 (Eat / Treat): Happily eating/nibbling on the ground facing RIGHT — head lowered slightly, contented happy eyes (do NOT draw a bowl or food prop, only the pet).
             - Row 3, Col 4 (Sleeping): Curled up peacefully asleep on the floor, eyes closed, facing RIGHT.
             """
+        case .grid4x4:
+            gridSpec = """
+            Arrange exactly 16 equal-sized poses in a clean 4 columns × 4 rows grid (1:1 square aspect ratio, high resolution).
+            Keep the exact same camera angle (strict side profile facing RIGHT for all locomotion frames), exact same body scale, and consistent invisible floor baseline across every cell:
+            - Row 1, Col 1 (Walk Contact A): Side-profile walk frame 1 facing RIGHT — front-right leg reaching forward, back-left leg pushing off behind, natural relaxed stride.
+            - Row 1, Col 2 (Walk Passing A): Side-profile walk frame 2 facing RIGHT — mid-stance passing phase, legs crossing smoothly beneath torso, body slightly lowered.
+            - Row 1, Col 3 (Walk Contact B): Side-profile walk frame 3 facing RIGHT — opposite extended stride, front-left leg reaching forward, back-right leg pushing off behind.
+            - Row 1, Col 4 (Walk Passing B): Side-profile walk frame 4 facing RIGHT — opposite mid-stance passing phase, legs gathered smoothly beneath torso.
+            - Row 2, Col 1 (Run Reach): Side-profile fast sprint frame 1 facing RIGHT — front paws reaching far forward to catch the ground, hind legs beginning to drive.
+            - Row 2, Col 2 (Run Extended): Side-profile fast sprint frame 2 facing RIGHT — full stretched gallop, front legs extended ahead and hind legs kicking strongly behind.
+            - Row 2, Col 3 (Run Gathered): Side-profile fast sprint frame 3 facing RIGHT — mid-air gathered suspension phase, all legs tucked compactly beneath the torso.
+            - Row 2, Col 4 (Run Push-Off): Side-profile fast sprint frame 4 facing RIGHT — hind paws pushing off forcefully, chest lifting forward into the next bound.
+            - Row 3, Col 1 (Jump / Mid-Air): Playful mid-air leap facing RIGHT — all four paws lifted cleanly off the ground, body arcing gracefully, tail extended behind for balance.
+            - Row 3, Col 2 (Pounce / Swat): Playful laser/toy pounce facing RIGHT — hind legs crouched or springing forward, one front paw raised high swatting playfully ahead, ears perked forward (do NOT draw a toy or laser dot).
+            - Row 3, Col 3 (Climb): Climbing upward facing RIGHT/upward — body angled vertically against an invisible wall on the right, front paws reaching up and hind paws gripping below (do NOT draw a wall or post).
+            - Row 3, Col 4 (Idle Alert): Standing or sitting calmly facing RIGHT with head tilted slightly curiously, bright alert eyes and perked ears.
+            - Row 4, Col 1 (Idle): Standing or sitting calmly relaxed, facing RIGHT, full body visible with clear head and neck silhouette.
+            - Row 4, Col 2 (Play / Happy): Joyful excited pose facing RIGHT — happy bright expression, playful hop or raised front paw, ears perked up (do NOT draw any ball or toy).
+            - Row 4, Col 3 (Eat / Treat): Happily eating/nibbling on the ground facing RIGHT — head lowered slightly, contented happy eyes (do NOT draw a bowl or food prop).
+            - Row 4, Col 4 (Sleeping): Curled up peacefully asleep on the floor, eyes gently closed, facing RIGHT.
+            """
+        case .grid4x5:
+            gridSpec = """
+            Arrange exactly 20 equal-sized poses in a clean 4 columns × 5 rows grid (4:5 portrait aspect ratio, high resolution).
+            Keep the exact same camera angle (strict side profile facing RIGHT for all locomotion frames), exact same body scale, and consistent invisible floor baseline across every cell:
+            - Row 1, Col 1 (Walk Contact A): Side-profile walk frame 1 facing RIGHT — front-right leg reaching forward, back-left leg pushing off behind, natural relaxed stride.
+            - Row 1, Col 2 (Walk Passing A): Side-profile walk frame 2 facing RIGHT — mid-stance passing phase, legs crossing smoothly beneath torso, body slightly lowered.
+            - Row 1, Col 3 (Walk Contact B): Side-profile walk frame 3 facing RIGHT — opposite extended stride, front-left leg reaching forward, back-right leg pushing off behind.
+            - Row 1, Col 4 (Walk Passing B): Side-profile walk frame 4 facing RIGHT — opposite mid-stance passing phase, legs gathered smoothly beneath torso.
+            - Row 2, Col 1 (Run Reach): Side-profile fast sprint frame 1 facing RIGHT — front paws reaching far forward to catch the ground, hind legs beginning to drive.
+            - Row 2, Col 2 (Run Extended): Side-profile fast sprint frame 2 facing RIGHT — full stretched gallop, front legs extended ahead and hind legs kicking strongly behind.
+            - Row 2, Col 3 (Run Gathered): Side-profile fast sprint frame 3 facing RIGHT — mid-air gathered suspension phase, all legs tucked compactly beneath the torso.
+            - Row 2, Col 4 (Run Push-Off): Side-profile fast sprint frame 4 facing RIGHT — hind paws pushing off forcefully, chest lifting forward into the next bound.
+            - Row 3, Col 1 (Jump / Mid-Air): Playful mid-air leap facing RIGHT — all four paws lifted cleanly off the ground, body arcing gracefully, tail extended behind for balance.
+            - Row 3, Col 2 (Pounce / Swat): Playful laser/toy pounce facing RIGHT — hind legs springing forward, one front paw raised high swatting playfully ahead, ears perked forward (do NOT draw a toy or laser dot).
+            - Row 3, Col 3 (Climb): Climbing upward facing RIGHT/upward — body angled vertically against an invisible wall on the right, front paws reaching up and hind paws gripping below (do NOT draw a wall or post).
+            - Row 3, Col 4 (Held / Dangling): Gently picked up and dangling loosely in mid-air facing RIGHT — body relaxed vertically with paws hanging down softly and curious expression (do NOT draw any hands).
+            - Row 4, Col 1 (Idle): Standing or sitting calmly relaxed, facing RIGHT, full body visible with clear head and neck silhouette.
+            - Row 4, Col 2 (Idle Alert): Standing or sitting calmly facing RIGHT with head tilted slightly curiously, bright alert eyes and perked ears.
+            - Row 4, Col 3 (Grooming): Sitting calmly facing RIGHT, gently lifting one front paw to groom/lick it, relaxed cozy posture.
+            - Row 4, Col 4 (Stretch): Classic cozy front-bow stretch facing RIGHT — front paws extended forward low to the floor, chest dipped, back gently arched, hindquarters raised slightly on the left.
+            - Row 5, Col 1 (Play / Happy): Joyful excited pose facing RIGHT — happy bright expression, playful hop or raised front paw, ears perked up (do NOT draw any ball or toy).
+            - Row 5, Col 2 (Purr / Love): Blissful purring pose facing RIGHT — sitting/leaning affectionately with happy squinty closed eyes and content smile, enjoying being petted (do NOT draw hearts or hands).
+            - Row 5, Col 3 (Eat / Treat): Happily eating/nibbling on the ground facing RIGHT — head lowered slightly, contented happy eyes (do NOT draw a bowl or food prop).
+            - Row 5, Col 4 (Sleeping): Curled up peacefully asleep on the floor, eyes gently closed, facing RIGHT.
+            """
         case .grid3x2:
             gridSpec = """
             Arrange exactly 6 equal-sized poses in a clean 3 columns × 2 rows grid (16:9 landscape aspect ratio):
@@ -143,10 +228,11 @@ public enum SpriteSheetPromptBuilder {
         Turn my pet in this photo into a desktop companion sprite sheet in \(styleDescription).
 
         IMPORTANT RULES:
-        1. Even if my reference photo is cropped or only shows part of my pet, reconstruct the COMPLETE full body from head to paws/feet and tail naturally.
-        2. Keep the exact same pet identity, head-to-body proportions, and consistent physical size across every cell so animation frames never grow or shrink.
-        3. Pure flat solid white background (#FFFFFF) everywhere — NO grid lines, NO borders, NO frames, NO text labels, NO numbers, NO floor shadows, NO props.
-        4. Leave clean white breathing room around each pose so poses never touch or overlap each other.
+        1. Even if my reference photo is cropped or only shows part of my pet, reconstruct the COMPLETE full body from head/ears to paws/feet and tail naturally — never crop ears, paws, or tail at cell edges.
+        2. Keep the exact same pet identity, head-to-body proportions, and consistent physical size across every cell, facing RIGHT (head on the right, tail on the left) on a consistent invisible floor baseline so animation frames never grow, shrink, or flip direction.
+        3. Accessory-ready clean silhouette: do NOT draw any collars, bow ties, hats, glasses, harnesses, toys, balls, food bowls, hands, or props on or around the pet. Keep the head, ears, eyes, and neck clearly unobstructed (keep the tail naturally behind/below ear height so it never overlaps the face or head).
+        4. Pure flat solid white background (#FFFFFF) everywhere — NO grid lines, NO borders, NO frames, NO text labels, NO numbers, NO floor/contact shadows, NO reflections, NO props.
+        5. Center each pose inside its equal-sized invisible grid cell with generous (~12-15%) clean white breathing room on all four sides so poses never touch or overlap each other.
 
         \(gridSpec)
         """
@@ -177,7 +263,7 @@ public struct SlicedSpriteSheet: Sendable {
     }
 }
 
-/// Slices a grid-arranged multi-pose sprite sheet (4×2, 4×3, 3×2, or 2×2) into individual transparent PNG poses
+/// Slices a grid-arranged multi-pose sprite sheet (4×5, 4×4, 4×3, 4×2, 3×2, or 2×2) into individual transparent PNG poses
 /// using Apple Vision background removal on each cell, preserving consistent body scale across all frames.
 public struct SpriteSheetSlicer: Sendable {
     private let processor: PetImageProcessor
@@ -280,7 +366,7 @@ public struct SpriteSheetSlicer: Sendable {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 3600,
+            kCGImageSourceThumbnailMaxPixelSize: 4096,
             kCGImageSourceShouldCacheImmediately: true
         ]
         if let oriented = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {

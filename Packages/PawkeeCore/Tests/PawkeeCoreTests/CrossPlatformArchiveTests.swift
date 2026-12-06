@@ -168,6 +168,17 @@ struct CrossPlatformArchiveTests {
         #expect(MacPetArchive.matchPose("Sleep") == .sleeping)
         #expect(MacPetArchive.matchPose("Walk4") == .walk4)
         #expect(MacPetArchive.matchPose("Run2") == .run2)
+        #expect(MacPetArchive.matchPose("Run3") == .run3)
+        #expect(MacPetArchive.matchPose("Run4") == .run4)
+        #expect(MacPetArchive.matchPose("run_push_off") == .run4)
+        #expect(MacPetArchive.matchPose("Pounce") == .pounce)
+        #expect(MacPetArchive.matchPose("swat") == .pounce)
+        #expect(MacPetArchive.matchPose("Climbing") == .climb)
+        #expect(MacPetArchive.matchPose("Held") == .dragged)
+        #expect(MacPetArchive.matchPose("Dangling") == .dragged)
+        #expect(MacPetArchive.matchPose("Purr") == .love)
+        #expect(MacPetArchive.matchPose("Grooming") == .groom)
+        #expect(MacPetArchive.matchPose("Stretch") == .stretch)
         #expect(MacPetArchive.matchPose("nonexistent_pose") == nil)
     }
 

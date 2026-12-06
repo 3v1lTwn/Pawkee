@@ -7,6 +7,9 @@ import SwiftUI
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
+#if os(iOS)
+import UIKit
+#endif
 
 enum PawkeeTab: Hashable {
     case playground
@@ -21,7 +24,7 @@ final class PawkeeStore {
 
     var profiles: [PetProfile] = []
     var settings: PetSettings = PetSettings()
-    var careState: PetCareState = PetCareState()
+    var careStates: [UUID: PetCareState] = [:]
     var selectedTab: PawkeeTab = .playground
     var pendingToySpawn: PetToyKind?
     var pendingToggleSleep = false
@@ -29,13 +32,28 @@ final class PawkeeStore {
     var statusMessage: String?
     var errorMessage: String?
 
-    private var imageCache: [String: CGImage] = [:]
-    private var anchorCache: [String: PetAccessoryAnchor] = [:]
-    private var accessoryCache: [UUID: PetAccessory] = [:]
-    private var fitOffsetCache: [UUID: AccessoryFitOffset] = [:]
+    // All rendering/lookup caches MUST be @ObservationIgnored so 60fps Canvas reads
+    // and lazy cache fills never trigger SwiftUI Observation invalidations.
+    @ObservationIgnored private var imageCache: [String: CGImage] = [:]
+    @ObservationIgnored private var imageCacheOrder: [String] = []
+    @ObservationIgnored private var thumbnailCache: [String: CGImage] = [:]
+    @ObservationIgnored private var thumbnailCacheOrder: [String] = []
+    @ObservationIgnored private var anchorCache: [String: PetAccessoryAnchor] = [:]
+    @ObservationIgnored private var anchorCacheOrder: [String] = []
+    @ObservationIgnored private var availablePosesCache: [UUID: Set<PetPose>] = [:]
+    @ObservationIgnored private var memoryWarningTask: Task<Void, Never>?
+
+    private static let maxImageCacheEntries = 64
+    private static let maxThumbnailCacheEntries = 48
+    private static let maxAnchorCacheEntries = 128
 
     var wallpaperURL: URL {
         storage.baseDirectory.appendingPathComponent("wallpaper.png")
+    }
+
+    /// Care state for the currently selected (primary) pet.
+    var careState: PetCareState {
+        careState(for: settings.selectedPetID)
     }
 
     init(storage: PetStorage = PetStorage()) {
@@ -43,31 +61,29 @@ final class PawkeeStore {
         try? storage.ensureDirectoriesExist()
         self.profiles = storage.loadProfiles()
         self.settings = storage.loadSettings()
-        if !profiles.contains(where: { $0.id == settings.selectedPetID }) {
-            settings.selectedPetID = PetProfile.builtInDefaultID
-            saveSettings()
-        }
         let validIDs = Set(profiles.map(\.id))
-        let filteredActive = settings.resolvedActivePetIDs.filter { validIDs.contains($0) }
-        var needsSave = false
-        if filteredActive.isEmpty || filteredActive != settings.activePetIDs {
-            settings.activePetIDs = filteredActive.isEmpty ? [settings.selectedPetID] : filteredActive
-            needsSave = true
-        }
-        if let firstActive = settings.resolvedActivePetIDs.first, !settings.resolvedActivePetIDs.contains(settings.selectedPetID) {
-            settings.selectedPetID = firstActive
-            needsSave = true
-        }
-        if needsSave {
+        let beforeReconcile = settings
+        settings.reconcile(validPetIDs: validIDs)
+        if settings != beforeReconcile {
             saveSettings()
         }
         SoundAndHapticsEngine.shared.applySettings(
             soundEnabled: settings.isSoundEffectsEnabled,
             hapticsEnabled: settings.isHapticsEnabled
         )
-        loadCareStateForSelectedPet()
-        refreshAccessoryCache()
+        loadCareStatesForActivePets()
         syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
+        #if os(iOS)
+        memoryWarningTask = Task { @MainActor [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
+                self?.handleMemoryWarning()
+            }
+        }
+        #endif
+    }
+
+    deinit {
+        memoryWarningTask?.cancel()
     }
 
     var selectedProfile: PetProfile {
@@ -75,8 +91,14 @@ final class PawkeeStore {
     }
 
     var activeProfiles: [PetProfile] {
-        let byID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
-        let resolved = settings.resolvedActivePetIDs.compactMap { byID[$0] }
+        let activeIDs = settings.resolvedActivePetIDs
+        var resolved: [PetProfile] = []
+        resolved.reserveCapacity(activeIDs.count)
+        for id in activeIDs {
+            if let match = profiles.first(where: { $0.id == id }) {
+                resolved.append(match)
+            }
+        }
         return resolved.isEmpty ? [selectedProfile] : resolved
     }
 
@@ -84,18 +106,25 @@ final class PawkeeStore {
         settings.resolvedActivePetIDs.contains(id)
     }
 
+    func careState(for petID: UUID) -> PetCareState {
+        careStates[petID] ?? PetCareState()
+    }
+
     func equippedAccessory(for petID: UUID) -> PetAccessory {
-        if petID == settings.selectedPetID {
-            return careState.equippedAccessory
-        }
-        return accessoryCache[petID] ?? .none
+        careStates[petID]?.equippedAccessory ?? .none
     }
 
     func accessoryFitOffset(for petID: UUID) -> AccessoryFitOffset {
-        if petID == settings.selectedPetID {
-            return careState.accessoryFitOffset
+        careStates[petID]?.accessoryFitOffset ?? .zero
+    }
+
+    func availablePoses(for profile: PetProfile) -> Set<PetPose> {
+        if let cached = availablePosesCache[profile.id] {
+            return cached
         }
-        return fitOffsetCache[petID] ?? .zero
+        let poses = Set(PetPose.allCases.filter { profile.fileName(for: $0) != nil })
+        availablePosesCache[profile.id] = poses
+        return poses
     }
 
     func accessoryAnchor(for profile: PetProfile, pose: PetPose, image: CGImage) -> PetAccessoryAnchor {
@@ -108,25 +137,8 @@ final class PawkeeStore {
             isSideProfileFacingRight: profile.hasPosePack,
             pose: profile.hasPosePack ? pose : nil
         )
-        anchorCache[key] = detected
+        cacheAnchor(detected, forKey: key)
         return detected
-    }
-
-    private func refreshAccessoryCache() {
-        var next: [UUID: PetAccessory] = [:]
-        var nextOffsets: [UUID: AccessoryFitOffset] = [:]
-        for id in settings.resolvedActivePetIDs {
-            if id == settings.selectedPetID {
-                next[id] = careState.equippedAccessory
-                nextOffsets[id] = careState.accessoryFitOffset
-            } else {
-                let loaded = storage.loadCareState(for: id)
-                next[id] = loaded.equippedAccessory
-                nextOffsets[id] = loaded.accessoryFitOffset
-            }
-        }
-        accessoryCache = next
-        fitOffsetCache = nextOffsets
     }
 
     func saveSettings() {
@@ -138,88 +150,111 @@ final class PawkeeStore {
         )
     }
 
-    func loadCareStateForSelectedPet() {
-        var loaded = storage.loadCareState(for: settings.selectedPetID)
-        let now = Date()
-        loaded.applyTimeDecay(since: loaded.effectiveDecayAnchor, now: now)
-        careState = loaded
-        try? storage.saveCareState(careState, for: settings.selectedPetID)
+    func loadCareStatesForActivePets(now: Date = Date()) {
+        var idsToLoad = settings.resolvedActivePetIDs
+        if !idsToLoad.contains(settings.selectedPetID) {
+            idsToLoad.append(settings.selectedPetID)
+        }
+        let missingIDs = idsToLoad.filter { careStates[$0] == nil }
+        let loadedFromDisk = missingIDs.isEmpty ? [:] : storage.loadCareStates(for: missingIDs)
+
+        var nextStates: [UUID: PetCareState] = [:]
+        nextStates.reserveCapacity(idsToLoad.count)
+        for id in idsToLoad {
+            var state = careStates[id] ?? loadedFromDisk[id] ?? PetCareState()
+            state.applyTimeDecay(since: state.effectiveDecayAnchor, now: now)
+            nextStates[id] = state
+        }
+        careStates = nextStates
+        try? storage.saveCareStates(nextStates)
     }
 
     func refreshCareStateForElapsedTime(now: Date = Date()) {
-        careState.applyTimeDecay(since: careState.effectiveDecayAnchor, now: now)
-        saveCareState()
+        var idsToRefresh = settings.resolvedActivePetIDs
+        if !idsToRefresh.contains(settings.selectedPetID) {
+            idsToRefresh.append(settings.selectedPetID)
+        }
+        let missingIDs = idsToRefresh.filter { careStates[$0] == nil }
+        let loadedFromDisk = missingIDs.isEmpty ? [:] : storage.loadCareStates(for: missingIDs)
+
+        var updated: [UUID: PetCareState] = [:]
+        updated.reserveCapacity(idsToRefresh.count)
+        for id in idsToRefresh {
+            var state = careStates[id] ?? loadedFromDisk[id] ?? PetCareState()
+            state.applyTimeDecay(since: state.effectiveDecayAnchor, now: now)
+            careStates[id] = state
+            updated[id] = state
+        }
+        try? storage.saveCareStates(updated)
     }
 
-    func saveCareState() {
-        try? storage.saveCareState(careState, for: settings.selectedPetID)
+    private func mutateCareState(for petID: UUID?, _ mutation: (inout PetCareState) -> Void) {
+        let resolvedID = petID ?? settings.selectedPetID
+        var state = careStates[resolvedID] ?? storage.loadCareState(for: resolvedID)
+        mutation(&state)
+        careStates[resolvedID] = state
+        try? storage.saveCareState(state, for: resolvedID)
     }
 
-    func recordPetted() {
-        careState.recordPetted()
-        saveCareState()
+    func recordPetted(for petID: UUID? = nil) {
+        mutateCareState(for: petID) { $0.recordPetted() }
     }
 
-    func recordTreatEaten() {
-        careState.recordTreatEaten()
-        saveCareState()
+    func recordTreatEaten(for petID: UUID? = nil) {
+        mutateCareState(for: petID) { $0.recordTreatEaten() }
     }
 
-    func recordBallCaught() {
-        careState.recordBallCaught()
-        saveCareState()
+    func recordBallCaught(for petID: UUID? = nil) {
+        mutateCareState(for: petID) { $0.recordBallCaught() }
     }
 
-    func recordBubblePopped() {
-        careState.recordBubblePopped()
-        saveCareState()
+    func recordBubblePopped(for petID: UUID? = nil) {
+        mutateCareState(for: petID) { $0.recordBubblePopped() }
     }
 
-    func recordLaserPounced() {
-        careState.recordLaserPounced()
-        saveCareState()
+    func recordLaserPounced(for petID: UUID? = nil) {
+        mutateCareState(for: petID) { $0.recordLaserPounced() }
     }
 
-    func recordNap(seconds: TimeInterval) {
-        careState.recordNap(seconds: seconds)
-        saveCareState()
+    func recordNap(seconds: TimeInterval, for petID: UUID? = nil) {
+        mutateCareState(for: petID) { $0.recordNap(seconds: seconds) }
     }
 
     @discardableResult
-    func equipAccessory(_ accessory: PetAccessory) -> Bool {
-        guard careState.equipAccessory(accessory) else { return false }
-        accessoryCache[settings.selectedPetID] = accessory
-        saveCareState()
+    func equipAccessory(_ accessory: PetAccessory, for petID: UUID? = nil) -> Bool {
+        let resolvedID = petID ?? settings.selectedPetID
+        var state = careStates[resolvedID] ?? storage.loadCareState(for: resolvedID)
+        guard state.equipAccessory(accessory) else { return false }
+        careStates[resolvedID] = state
+        try? storage.saveCareState(state, for: resolvedID)
         return true
     }
 
-    func updateAccessoryFitOffset(_ offset: AccessoryFitOffset) {
+    func updateAccessoryFitOffset(_ offset: AccessoryFitOffset, for petID: UUID? = nil) {
         var sanitized = offset
         sanitized.sanitize()
-        careState.accessoryFitOffset = sanitized
-        fitOffsetCache[settings.selectedPetID] = sanitized
-        saveCareState()
+        mutateCareState(for: petID) { $0.accessoryFitOffset = sanitized }
+    }
+
+    func setPrimaryPet(_ id: UUID) {
+        guard profiles.contains(where: { $0.id == id }), isPetActive(id) else { return }
+        guard settings.selectedPetID != id else { return }
+        settings.selectedPetID = id
+        saveSettings()
+        loadCareStatesForActivePets()
+        syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
+        let profile = selectedProfile
+        Task { @MainActor in
+            await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
+        }
     }
 
     func toggleActivePet(_ id: UUID) {
         guard profiles.contains(where: { $0.id == id }) else { return }
-        var active = settings.resolvedActivePetIDs
-        if let idx = active.firstIndex(of: id) {
-            guard active.count > 1 else { return }
-            active.remove(at: idx)
-            settings.activePetIDs = active
-            if settings.selectedPetID == id {
-                settings.selectedPetID = active.first ?? PetProfile.builtInDefaultID
-            }
-        } else {
-            guard active.count < PetSettings.maxActivePets else { return }
-            active.append(id)
-            settings.activePetIDs = active
-            settings.selectedPetID = id
-        }
+        guard settings.toggleActivePet(id) else { return }
         saveSettings()
-        loadCareStateForSelectedPet()
-        refreshAccessoryCache()
+        loadCareStatesForActivePets()
+        trimInactiveImageCaches()
         syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
         let profile = selectedProfile
         Task { @MainActor in
@@ -229,19 +264,10 @@ final class PawkeeStore {
 
     func selectPet(_ id: UUID) {
         guard profiles.contains(where: { $0.id == id }) else { return }
-        settings.selectedPetID = id
-        var active = settings.resolvedActivePetIDs
-        if !active.contains(id) {
-            if active.count < PetSettings.maxActivePets {
-                active.append(id)
-            } else {
-                active[active.count - 1] = id
-            }
-            settings.activePetIDs = active
-        }
+        settings.selectPet(id)
         saveSettings()
-        loadCareStateForSelectedPet()
-        refreshAccessoryCache()
+        loadCareStatesForActivePets()
+        trimInactiveImageCaches()
         syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
         let profile = selectedProfile
         Task { @MainActor in
@@ -270,22 +296,21 @@ final class PawkeeStore {
     }
 
     func deletePet(_ id: UUID) {
+        let deletedProfile = profiles.first(where: { $0.id == id })
         do {
             try storage.deletePet(id: id)
             profiles = storage.loadProfiles()
-            var active = settings.resolvedActivePetIDs.filter { $0 != id }
-            if active.isEmpty {
-                active = [PetProfile.builtInDefaultID]
+            if let deletedProfile {
+                evictCaches(for: deletedProfile)
+            } else {
+                availablePosesCache.removeValue(forKey: id)
+                careStates.removeValue(forKey: id)
             }
-            settings.activePetIDs = active
-            if settings.selectedPetID == id {
-                settings.selectedPetID = active.first ?? PetProfile.builtInDefaultID
-            }
+            settings.removePet(id)
+            settings.reconcile(validPetIDs: Set(profiles.map(\.id)))
             saveSettings()
-            loadCareStateForSelectedPet()
-            refreshAccessoryCache()
-            imageCache.removeAll()
-            anchorCache.removeAll()
+            loadCareStatesForActivePets()
+            trimInactiveImageCaches()
             syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
             let profile = selectedProfile
             Task { @MainActor in
@@ -296,28 +321,170 @@ final class PawkeeStore {
         }
     }
 
+    /// Downsampled thumbnail for Studio pet lists so 20+ saved pets stay lightweight in memory.
+    func thumbnailImage(for profile: PetProfile, maxPixelSize: Int = 128) -> CGImage? {
+        guard !profile.isBuiltIn else { return nil }
+        guard let fileName = profile.fileName(for: .idle) ?? profile.imageFileName else { return nil }
+        let cacheKey = "\(fileName)|\(maxPixelSize)"
+        if let cached = thumbnailCache[cacheKey] {
+            touchOrder(&thumbnailCacheOrder, key: cacheKey)
+            return cached
+        }
+        let url = storage.imagesDirectory.appendingPathComponent(fileName)
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        cacheThumbnail(thumb, forKey: cacheKey)
+        return thumb
+    }
+
     func cgImage(for profile: PetProfile, pose: PetPose) -> CGImage? {
         guard !profile.isBuiltIn else { return nil }
         if let fileName = profile.fileName(for: pose) {
-            if let cached = imageCache[fileName] { return cached }
+            if let cached = imageCache[fileName] {
+                touchOrder(&imageCacheOrder, key: fileName)
+                return cached
+            }
             if let data = storage.loadPoseImageData(for: profile, pose: pose),
                let src = CGImageSourceCreateWithData(data as CFData, nil),
                let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-                imageCache[fileName] = img
+                cacheImage(img, forKey: fileName)
                 return img
             }
         }
         // Single-photo pets have no poseFileNames; also fall back for missing .idle pose.
         if (!profile.hasPosePack || pose == .idle), let baseFileName = profile.imageFileName {
-            if let cached = imageCache[baseFileName] { return cached }
+            if let cached = imageCache[baseFileName] {
+                touchOrder(&imageCacheOrder, key: baseFileName)
+                return cached
+            }
             if let data = storage.loadImageData(for: profile),
                let src = CGImageSourceCreateWithData(data as CFData, nil),
                let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-                imageCache[baseFileName] = img
+                cacheImage(img, forKey: baseFileName)
                 return img
             }
         }
         return nil
+    }
+
+    private func touchOrder(_ order: inout [String], key: String) {
+        if order.last == key { return }
+        if let idx = order.firstIndex(of: key) {
+            order.remove(at: idx)
+        }
+        order.append(key)
+    }
+
+    private func cacheImage(_ image: CGImage, forKey key: String) {
+        imageCache[key] = image
+        touchOrder(&imageCacheOrder, key: key)
+        while imageCache.count > Self.maxImageCacheEntries, let oldest = imageCacheOrder.first {
+            imageCacheOrder.removeFirst()
+            imageCache.removeValue(forKey: oldest)
+        }
+    }
+
+    private func cacheThumbnail(_ image: CGImage, forKey key: String) {
+        thumbnailCache[key] = image
+        touchOrder(&thumbnailCacheOrder, key: key)
+        while thumbnailCache.count > Self.maxThumbnailCacheEntries, let oldest = thumbnailCacheOrder.first {
+            thumbnailCacheOrder.removeFirst()
+            thumbnailCache.removeValue(forKey: oldest)
+        }
+    }
+
+    private func cacheAnchor(_ anchor: PetAccessoryAnchor, forKey key: String) {
+        anchorCache[key] = anchor
+        touchOrder(&anchorCacheOrder, key: key)
+        while anchorCache.count > Self.maxAnchorCacheEntries, let oldest = anchorCacheOrder.first {
+            anchorCacheOrder.removeFirst()
+            anchorCache.removeValue(forKey: oldest)
+        }
+    }
+
+    private func evictCaches(for profile: PetProfile) {
+        var fileNames = Set<String>()
+        if let base = profile.imageFileName {
+            fileNames.insert(base)
+        }
+        if let poses = profile.poseFileNames {
+            for fileName in poses.values {
+                fileNames.insert(fileName)
+            }
+        }
+        if !fileNames.isEmpty {
+            for name in fileNames {
+                imageCache.removeValue(forKey: name)
+            }
+            imageCacheOrder.removeAll { fileNames.contains($0) }
+
+            let thumbKeysToRemove = thumbnailCache.keys.filter { key in
+                guard let name = key.split(separator: "|", maxSplits: 1).first else { return false }
+                return fileNames.contains(String(name))
+            }
+            for key in thumbKeysToRemove {
+                thumbnailCache.removeValue(forKey: key)
+            }
+            let thumbRemoveSet = Set(thumbKeysToRemove)
+            thumbnailCacheOrder.removeAll { thumbRemoveSet.contains($0) }
+        }
+
+        let anchorPrefix = "\(profile.id.uuidString)|"
+        let anchorKeysToRemove = anchorCache.keys.filter { $0.hasPrefix(anchorPrefix) }
+        for key in anchorKeysToRemove {
+            anchorCache.removeValue(forKey: key)
+        }
+        let anchorRemoveSet = Set(anchorKeysToRemove)
+        anchorCacheOrder.removeAll { anchorRemoveSet.contains($0) }
+
+        availablePosesCache.removeValue(forKey: profile.id)
+        careStates.removeValue(forKey: profile.id)
+    }
+
+    func trimInactiveImageCaches() {
+        var activeFileNames = Set<String>()
+        var activeIDPrefixes = Set<String>()
+        for profile in activeProfiles {
+            activeIDPrefixes.insert("\(profile.id.uuidString)|")
+            if let base = profile.imageFileName {
+                activeFileNames.insert(base)
+            }
+            if let poses = profile.poseFileNames {
+                for name in poses.values {
+                    activeFileNames.insert(name)
+                }
+            }
+        }
+        let staleImageKeys = imageCache.keys.filter { !activeFileNames.contains($0) }
+        for key in staleImageKeys {
+            imageCache.removeValue(forKey: key)
+        }
+        if !staleImageKeys.isEmpty {
+            let staleSet = Set(staleImageKeys)
+            imageCacheOrder.removeAll { staleSet.contains($0) }
+        }
+
+        let staleAnchorKeys = anchorCache.keys.filter { key in
+            !activeIDPrefixes.contains(where: { key.hasPrefix($0) })
+        }
+        for key in staleAnchorKeys {
+            anchorCache.removeValue(forKey: key)
+        }
+        if !staleAnchorKeys.isEmpty {
+            let staleSet = Set(staleAnchorKeys)
+            anchorCacheOrder.removeAll { staleSet.contains($0) }
+        }
+    }
+
+    private func handleMemoryWarning() {
+        trimInactiveImageCaches()
+        thumbnailCache.removeAll()
+        thumbnailCacheOrder.removeAll()
     }
 
     func importSinglePhoto(data: Data, name: String) async {
@@ -339,8 +506,7 @@ final class PawkeeStore {
                 backgroundRemoved: processed.backgroundRemoved
             )
             profiles = storage.loadProfiles()
-            imageCache.removeAll()
-            anchorCache.removeAll()
+            availablePosesCache.removeValue(forKey: profile.id)
             selectPet(profile.id)
             statusMessage = "Imported \"\(profile.name)\" from photo!"
         } catch {
@@ -366,10 +532,15 @@ final class PawkeeStore {
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalName = trimmedName.isEmpty ? "My Pet" : trimmedName
             let created = try storage.addPet(name: finalName, pngData: sliced.idlePNGData, backgroundRemoved: true)
-            let profile = try storage.savePosePack(for: created.id, poses: sliced.poses)
+            let profile: PetProfile
+            do {
+                profile = try storage.savePosePack(for: created.id, poses: sliced.poses)
+            } catch {
+                try? storage.deletePet(id: created.id)
+                throw error
+            }
             profiles = storage.loadProfiles()
-            imageCache.removeAll()
-            anchorCache.removeAll()
+            availablePosesCache.removeValue(forKey: profile.id)
             selectPet(profile.id)
             statusMessage = "Imported \"\(profile.name)\" with \(sliced.poses.count) animated poses!"
         } catch {
@@ -386,8 +557,7 @@ final class PawkeeStore {
         do {
             let profile = try MacPetArchive.importData(data, into: storage)
             profiles = storage.loadProfiles()
-            imageCache.removeAll()
-            anchorCache.removeAll()
+            availablePosesCache.removeValue(forKey: profile.id)
             selectPet(profile.id)
             statusMessage = "Imported \"\(profile.name)\" archive!"
         } catch {

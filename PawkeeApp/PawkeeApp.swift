@@ -33,19 +33,46 @@ struct PawkeeApp: App {
                 store.pendingToggleSleep = true
             }
             Divider()
-            Text("Playground Pets (\(store.activeProfiles.count)/\(PetSettings.maxActivePets))")
-            ForEach(store.profiles) { profile in
-                let isActive = store.isPetActive(profile.id)
+            let activeList = store.activeProfiles
+            let inactiveList = store.profiles.filter { !store.isPetActive($0.id) }
+            let isFull = activeList.count >= PetSettings.maxActivePets
+            Text("Playground Pets (\(activeList.count)/\(PetSettings.maxActivePets))")
+            ForEach(activeList) { profile in
+                let isPrimary = profile.id == store.selectedProfile.id
                 Button {
                     store.toggleActivePet(profile.id)
                 } label: {
-                    if isActive {
-                        Label(profile.name, systemImage: "checkmark")
-                    } else {
-                        Text(profile.name)
+                    Label(isPrimary ? "\(profile.name) ★" : profile.name, systemImage: "checkmark")
+                }
+                .disabled(activeList.count <= 1)
+            }
+            if !inactiveList.isEmpty {
+                if isFull {
+                    Text("Max \(PetSettings.maxActivePets) active — select below to swap")
+                }
+                if inactiveList.count > 5 {
+                    Menu(isFull ? "Swap Pet (\(inactiveList.count))..." : "Add Pet (\(inactiveList.count))...") {
+                        ForEach(inactiveList) { profile in
+                            Button(profile.name) {
+                                if isFull {
+                                    store.selectPet(profile.id)
+                                } else {
+                                    store.toggleActivePet(profile.id)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ForEach(inactiveList) { profile in
+                        Button(isFull ? "Swap in \(profile.name)" : "Add \(profile.name)") {
+                            if isFull {
+                                store.selectPet(profile.id)
+                            } else {
+                                store.toggleActivePet(profile.id)
+                            }
+                        }
                     }
                 }
-                .disabled((!isActive && store.activeProfiles.count >= PetSettings.maxActivePets) || (isActive && store.activeProfiles.count <= 1))
             }
             Divider()
             Button("Quit Pawkee") {

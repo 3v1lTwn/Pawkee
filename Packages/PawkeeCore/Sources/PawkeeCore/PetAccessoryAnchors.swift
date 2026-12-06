@@ -191,8 +191,9 @@ public enum PetAccessoryAnchors {
     ) -> PetAccessoryAnchor {
         let aspect = CGFloat(sw) / CGFloat(max(1, sh))
 
-        // Tall sitting poses (e.g. idle / idle2) often have a centered head; avoid chopping off the left cheek.
-        if (pose == .idle || pose == .idle2 || pose == .happy), aspect < 1.05 {
+        // Tall sitting / vertical poses often have a centered head; avoid chopping off the left cheek.
+        if (pose == .idle || pose == .idle2 || pose == .happy || pose == .love || pose == .groom || pose == .climb || pose == .dragged),
+           aspect < 1.05 {
             let portrait = detectGeneralPortrait(opaque: opaque, sw: sw, sh: sh)
             if portrait.headTop.x >= 0.34 && portrait.headTop.x <= 0.66 {
                 return portrait
@@ -203,16 +204,19 @@ public enum PetAccessoryAnchors {
         // may reach the top on the left half. Choose a pose-aware horizontal search boundary.
         let searchMinXFraction: CGFloat
         switch pose {
-        case .petted:
-            // Eating pose lowers the head toward the ground on the far right, below the arched back.
+        case .petted, .stretch:
+            // Eating & front-bow stretch lower the head toward the ground on the far right, below the arched back/rump.
             searchMinXFraction = 0.60
         case .sleeping:
             // Curled-up sleeping cat rests its head toward the right half.
             searchMinXFraction = 0.50
-        case .idle, .idle2:
+        case .idle, .idle2, .groom, .love:
             searchMinXFraction = aspect < 1.15 ? 0.34 : 0.48
+        case .climb, .dragged:
+            // Vertical climbing/dangling poses keep the head near the top center-right.
+            searchMinXFraction = aspect < 1.15 ? 0.30 : 0.48
         default:
-            // Walking, running, jumping, happy: head is cleanly on the right side.
+            // Walking, running, jumping, pouncing, happy: head is cleanly on the right side.
             searchMinXFraction = aspect < 1.10 ? 0.38 : 0.52
         }
 
@@ -238,7 +242,7 @@ public enum PetAccessoryAnchors {
         switch pose {
         case .sleeping:
             initialBandFraction = 0.54
-        case .petted:
+        case .petted, .stretch:
             initialBandFraction = 0.44
         default:
             initialBandFraction = aspect > 1.35 ? 0.44 : 0.38

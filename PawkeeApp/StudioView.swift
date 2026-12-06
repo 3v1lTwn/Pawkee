@@ -24,7 +24,7 @@ private struct PawkeeArchiveTransferable: Transferable {
 struct StudioView: View {
     @Environment(PawkeeStore.self) private var store
     @State private var selectedStyle: PetCharacterStyle = .photorealistic
-    @State private var selectedLayout: SpriteSheetLayout = .grid4x3
+    @State private var selectedLayout: SpriteSheetLayout = .grid4x4
     @State private var petName: String = "My Pet"
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var selectedSinglePhotoItem: PhotosPickerItem?
@@ -33,12 +33,19 @@ struct StudioView: View {
     @State private var renamingPetID: UUID?
     @State private var renameDraft: String = ""
     @State private var previewingProfile: PetProfile?
+    @State private var searchText: String = ""
     @FocusState private var isRenameFocused: Bool
 
-    private static let orderedLayouts: [SpriteSheetLayout] = [.grid4x3, .grid4x2, .grid3x2, .grid2x2]
+    private static let orderedLayouts: [SpriteSheetLayout] = [.grid4x4, .grid4x5, .grid4x3, .grid4x2, .grid3x2, .grid2x2]
 
     private var layoutShortLabel: String {
         "\(selectedLayout.columns)×\(selectedLayout.rows)"
+    }
+
+    private var filteredProfiles: [PetProfile] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.profiles }
+        return store.profiles.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -72,6 +79,10 @@ struct StudioView: View {
                             Text(layout.displayName).tag(layout)
                         }
                     }
+
+                    Text(selectedLayout.poseSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
 
                     HStack(spacing: 10) {
                         Button {
@@ -131,15 +142,31 @@ struct StudioView: View {
                 }
 
                 Section {
-                    ForEach(store.profiles) { profile in
+                    activePetsSummaryBar
+
+                    if store.profiles.count >= 6 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("Search \(store.profiles.count) saved pets...", text: $searchText)
+                            if !searchText.isEmpty {
+                                Button {
+                                    searchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    ForEach(filteredProfiles) { profile in
                         petRow(for: profile)
                             .swipeActions(edge: .trailing) {
                                 if !profile.isBuiltIn {
                                     Button(role: .destructive) {
-                                        if renamingPetID == profile.id {
-                                            renamingPetID = nil
-                                        }
-                                        store.deletePet(profile.id)
+                                        deleteProfileSafely(profile)
                                     } label: {
                                         Label("Delete", systemImage: "trash")
                                     }
@@ -152,11 +179,77 @@ struct StudioView: View {
                                     .tint(.orange)
                                 }
                             }
+                            .contextMenu {
+                                let isActive = store.isPetActive(profile.id)
+                                if isActive {
+                                    if profile.id != store.selectedProfile.id {
+                                        Button {
+                                            store.setPrimaryPet(profile.id)
+                                        } label: {
+                                            Label("Set as Primary (Dynamic Island)", systemImage: "star.fill")
+                                        }
+                                    }
+                                    if store.activeProfiles.count > 1 {
+                                        Button {
+                                            store.toggleActivePet(profile.id)
+                                        } label: {
+                                            Label("Remove from Playground", systemImage: "minus.circle")
+                                        }
+                                    }
+                                } else {
+                                    Button {
+                                        if store.activeProfiles.count < PetSettings.maxActivePets {
+                                            store.toggleActivePet(profile.id)
+                                        } else {
+                                            store.selectPet(profile.id)
+                                        }
+                                    } label: {
+                                        Label(
+                                            store.activeProfiles.count < PetSettings.maxActivePets
+                                                ? "Add to Playground"
+                                                : "Swap into Playground",
+                                            systemImage: "plus.circle"
+                                        )
+                                    }
+                                }
+                                if !profile.isBuiltIn {
+                                    Divider()
+                                    Button {
+                                        previewingProfile = profile
+                                    } label: {
+                                        Label("Preview Poses", systemImage: "square.grid.2x2")
+                                    }
+                                    Button {
+                                        beginRename(profile)
+                                    } label: {
+                                        Label("Rename", systemImage: "pencil")
+                                    }
+                                    Button(role: .destructive) {
+                                        deleteProfileSafely(profile)
+                                    } label: {
+                                        Label("Delete Pet", systemImage: "trash")
+                                    }
+                                }
+                            }
                     }
                 } header: {
-                    Text("My Pets (\(store.activeProfiles.count)/\(PetSettings.maxActivePets) Active)")
+                    HStack {
+                        Text("My Pets (\(store.profiles.count))")
+                        Spacer()
+                        let isFull = store.activeProfiles.count >= PetSettings.maxActivePets
+                        Text("\(store.activeProfiles.count)/\(PetSettings.maxActivePets) Active")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background((isFull ? Color.orange : Color.accentColor).opacity(0.18), in: Capsule())
+                            .foregroundStyle(isFull ? Color.orange : Color.accentColor)
+                    }
                 } footer: {
-                    Text("Toggle up to \(PetSettings.maxActivePets) pets to play together in the Playground at the same time.")
+                    if store.activeProfiles.count >= PetSettings.maxActivePets {
+                        Text("Playground is full (\(PetSettings.maxActivePets)/\(PetSettings.maxActivePets)). Tap × on an active pet above to free a slot, or tap Swap to replace the last active pet.")
+                    } else {
+                        Text("Toggle up to \(PetSettings.maxActivePets) pets to play together in the Playground at the same time. Tap an active pet's name above to make it Primary for Dynamic Island & Widgets.")
+                    }
                 }
             }
             .navigationTitle("Pawkee Studio")
@@ -206,6 +299,62 @@ struct StudioView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var activePetsSummaryBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.activeProfiles) { activePet in
+                    let isPrimary = activePet.id == store.selectedProfile.id
+                    HStack(spacing: 5) {
+                        Button {
+                            store.setPrimaryPet(activePet.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isPrimary ? "star.fill" : "pawprint.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(isPrimary ? .orange : .accentColor)
+                                Text(activePet.name)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if store.activeProfiles.count > 1 {
+                            Button {
+                                store.toggleActivePet(activePet.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(activePet.name) from Playground")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        (isPrimary ? Color.orange : Color.accentColor).opacity(0.14),
+                        in: Capsule()
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func deleteProfileSafely(_ profile: PetProfile) {
+        if renamingPetID == profile.id {
+            renamingPetID = nil
+            isRenameFocused = false
+        }
+        if previewingProfile?.id == profile.id {
+            previewingProfile = nil
+        }
+        store.deletePet(profile.id)
     }
 
     @ViewBuilder
@@ -283,25 +432,32 @@ struct StudioView: View {
                 }
 
                 let isActive = store.isPetActive(profile.id)
+                let isPrimary = profile.id == store.selectedProfile.id
                 let canAddMore = store.activeProfiles.count < PetSettings.maxActivePets
                 Button {
-                    store.toggleActivePet(profile.id)
+                    if isActive {
+                        store.toggleActivePet(profile.id)
+                    } else if canAddMore {
+                        store.toggleActivePet(profile.id)
+                    } else {
+                        store.selectPet(profile.id)
+                    }
                 } label: {
                     if isActive {
-                        Label("Active", systemImage: "checkmark")
+                        Label(isPrimary ? "Primary" : "Active", systemImage: isPrimary ? "star.fill" : "checkmark")
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Color.accentColor.opacity(0.18), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
+                            .background((isPrimary ? Color.orange : Color.accentColor).opacity(0.18), in: Capsule())
+                            .foregroundStyle(isPrimary ? Color.orange : Color.accentColor)
                     } else {
-                        Text(canAddMore ? "Add" : "Max \(PetSettings.maxActivePets)")
+                        Text(canAddMore ? "Add" : "Swap")
                             .font(.caption.weight(.semibold))
                     }
                 }
                 .buttonStyle(.bordered)
-                .tint(isActive ? .accentColor : .secondary)
-                .disabled((!isActive && !canAddMore) || (isActive && store.activeProfiles.count <= 1))
+                .tint(isActive ? (isPrimary ? .orange : .accentColor) : (canAddMore ? .secondary : .orange))
+                .disabled(isActive && store.activeProfiles.count <= 1)
             }
         }
         .padding(.vertical, 2)
@@ -315,7 +471,7 @@ struct StudioView: View {
             if profile.isBuiltIn {
                 Text(builtInEmoji(for: profile.id))
                     .font(.title2)
-            } else if let cg = store.cgImage(for: profile, pose: .idle) {
+            } else if let cg = store.thumbnailImage(for: profile) {
                 Image(decorative: cg, scale: 1.0)
                     .resizable()
                     .scaledToFit()
@@ -456,6 +612,9 @@ private struct PoseGallerySheet: View {
                         dismiss()
                     }
                 }
+            }
+            .onDisappear {
+                store.trimInactiveImageCaches()
             }
         }
     }

@@ -69,13 +69,15 @@ final class PlaygroundSimulation {
     @ObservationIgnored private var maxDragDistance: CGFloat = 0
     @ObservationIgnored private var pendingDragPetID: UUID?
     @ObservationIgnored private var pendingToyDrag = false
-    @ObservationIgnored private var draggedPetID: UUID?
+    @ObservationIgnored private(set) var draggedPetID: UUID?
     @ObservationIgnored private var isDraggingToy = false
     @ObservationIgnored private var dragOffset: CGPoint = .zero
     @ObservationIgnored private var touchTarget: CGPoint?
     @ObservationIgnored private var hapticsEnabled = true
     @ObservationIgnored private var lastSyncedStatusKey = ""
-    @ObservationIgnored private var napSecondsBuffer: TimeInterval = 0
+    @ObservationIgnored private var napSecondsBuffers: [UUID: TimeInterval] = [:]
+    @ObservationIgnored private var stepRotationIndex: Int = 0
+    @ObservationIgnored private var hasAppliedRealBounds = false
     @ObservationIgnored private var laserPounceCooldown: TimeInterval = 0
     @ObservationIgnored private var laserMovedSincePounce = true
     @ObservationIgnored private var lastPouncedLaserLocation: CGPoint?
@@ -129,16 +131,6 @@ final class PlaygroundSimulation {
         max(18, min(52, petSize * 0.25))
     }
 
-    private static func seed(for id: UUID) -> UInt64 {
-        let bytes = withUnsafeBytes(of: id.uuid) { Array($0) }
-        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
-        for b in bytes {
-            hash ^= UInt64(b)
-            hash = hash &* 0x0000_0100_0000_01B3
-        }
-        return hash == 0 ? 0x5EED_CAFE_1234 : hash
-    }
-
     func syncActivePets(ids: [UUID], primaryID: UUID, settings: PetSettings) {
         let resolved = ids.isEmpty ? [primaryID] : Array(ids.prefix(PetSettings.maxActivePets))
         activePetIDs = resolved
@@ -148,12 +140,15 @@ final class PlaygroundSimulation {
         for existingID in Array(engines.keys) where !activeSet.contains(existingID) {
             engines.removeValue(forKey: existingID)
             pettings.removeValue(forKey: existingID)
+            napSecondsBuffers.removeValue(forKey: existingID)
+            let idStr = existingID.uuidString
+            greetingCooldowns = greetingCooldowns.filter { !$0.key.contains(idStr) }
             if draggedPetID == existingID { draggedPetID = nil }
             if pendingDragPetID == existingID { pendingDragPetID = nil }
         }
 
         let effectiveMode: PetBehaviorMode = isLaserActive ? .followMouse : settings.behaviorMode
-        for (idx, id) in resolved.enumerated() {
+        for id in resolved {
             if var eng = engines[id] {
                 eng.screenBounds = screenBounds
                 eng.perchSurfaces = perchSurfaces
@@ -169,16 +164,20 @@ final class PlaygroundSimulation {
                     petSize: settings.petSize,
                     behaviorMode: effectiveMode,
                     movementSpeed: settings.movementSpeed,
-                    seed: Self.seed(for: id)
+                    seed: PetBehaviorEngine.deterministicSeed(for: id)
                 )
                 eng.perchSurfaces = perchSurfaces
                 eng.perchOnWindows = settings.isPerchOnWindowsEnabled
                 eng.autonomousLiving = settings.isAutonomousLivingEnabled
-                // Stagger spawn X when multiple pets enter the playground together
+                // Place new pets with generous horizontal separation from already-active pets
                 if resolved.count > 1 && screenBounds.width > settings.petSize {
-                    let fraction = CGFloat(idx + 1) / CGFloat(resolved.count + 1)
-                    let targetX = screenBounds.minX + screenBounds.width * fraction - eng.petSize * 0.5
-                    eng.setPosition(CGPoint(x: targetX, y: screenBounds.minY))
+                    let existingPositions = engines.values.map(\.position)
+                    let spawnPos = PetBehaviorEngine.nextSpawnPosition(
+                        existingPositions: existingPositions,
+                        in: screenBounds,
+                        petSize: eng.petSize
+                    )
+                    eng.setPosition(spawnPos)
                 }
                 engines[id] = eng
                 pettings[id] = PettingDetector()
@@ -214,6 +213,22 @@ final class PlaygroundSimulation {
         for id in activePetIDs {
             engines[id]?.screenBounds = rect
             engines[id]?.perchSurfaces = shelves
+        }
+        if !hasAppliedRealBounds {
+            hasAppliedRealBounds = true
+            if activePetIDs.count > 1 {
+                let petSize = primaryEngine.petSize
+                let positions = PetBehaviorEngine.spawnPositions(
+                    count: activePetIDs.count,
+                    in: rect,
+                    petSize: petSize
+                )
+                for (idx, id) in activePetIDs.enumerated() where idx < positions.count {
+                    guard var eng = engines[id] else { continue }
+                    eng.setPosition(positions[idx])
+                    engines[id] = eng
+                }
+            }
         }
         activeToy?.screenBounds = rect
         activeToy?.perchSurfaces = shelves
@@ -346,17 +361,43 @@ final class PlaygroundSimulation {
         SoundAndHapticsEngine.shared.playImpact(.light)
     }
 
-    private func bestBubbleTarget(for eng: PetBehaviorEngine) -> CGPoint? {
+    private func bestBubbleTarget(for eng: PetBehaviorEngine, excluding claimedIDs: Set<UUID>) -> (id: UUID, point: CGPoint)? {
         guard !bubbles.isEmpty else { return nil }
         let maxReachY = eng.position.y + eng.petSize * 2.45
         let reachable = bubbles.filter { $0.y <= maxReachY }
-        let candidates = reachable.isEmpty ? bubbles : reachable
+        let pool = reachable.isEmpty ? bubbles : reachable
+        let unclaimed = pool.filter { !claimedIDs.contains($0.id) }
+        let candidates = unclaimed.isEmpty ? pool : unclaimed
         let best = candidates.min { a, b in
             let distA = hypot(a.x - eng.petCenter.x, (a.y - eng.petCenter.y) * 1.4)
             let distB = hypot(b.x - eng.petCenter.x, (b.y - eng.petCenter.y) * 1.4)
             return distA < distB
         }
-        return best.map { CGPoint(x: $0.x, y: $0.y) }
+        return best.map { ($0.id, CGPoint(x: $0.x, y: $0.y)) }
+    }
+
+    private func availableShelves(for petID: UUID, engine eng: PetBehaviorEngine) -> [CGRect] {
+        guard activePetIDs.count > 1, !perchSurfaces.isEmpty else {
+            return perchSurfaces
+        }
+        return perchSurfaces.filter { shelf in
+            // Never remove a shelf the pet is already on or above (prevents mid-air fall-through)
+            if eng.position.y >= shelf.maxY - 4 {
+                return true
+            }
+            // Wide shelves can comfortably hold 2 pets
+            if shelf.width >= eng.petSize * 1.85 {
+                return true
+            }
+            // Avoid leaping onto a narrow shelf already occupied by another pet
+            let occupiedByOther = activePetIDs.contains { otherID in
+                guard otherID != petID, let other = engines[otherID] else { return false }
+                let onShelfY = abs(other.position.y - shelf.maxY) < 8
+                let onShelfX = other.petCenter.x >= shelf.minX && other.petCenter.x <= shelf.maxX
+                return onShelfY && onShelfX
+            }
+            return !occupiedByOther
+        }
     }
 
     func handleShake(settings: PetSettings) {
@@ -530,39 +571,62 @@ final class PlaygroundSimulation {
         let activeLaser = isLaserActive ? laserLocation : nil
         let desiredMode: PetBehaviorMode = isLaserActive ? .followMouse : settings.behaviorMode
 
-        // Step every active pet simultaneously
-        for id in activePetIDs {
+        // Step every active pet simultaneously using a rotating order for fair multi-pet contention
+        let petCount = activePetIDs.count
+        let orderedIDs: [UUID]
+        if petCount > 1 {
+            let offset = stepRotationIndex % petCount
+            stepRotationIndex &+= 1
+            orderedIDs = Array(activePetIDs[offset...]) + Array(activePetIDs[..<offset])
+        } else {
+            orderedIDs = activePetIDs
+        }
+
+        var claimedBubbleIDs = Set<UUID>()
+        for id in orderedIDs {
             guard var eng = engines[id] else { continue }
             if eng.behaviorMode != desiredMode {
                 eng.behaviorMode = desiredMode
             }
+            eng.perchSurfaces = availableShelves(for: id, engine: eng)
+            eng.otherPetPositions = activePetIDs.compactMap { otherID in
+                otherID == id ? nil : engines[otherID]?.petCenter
+            }
             let toyCenter = (activeToy?.isActive == true) ? activeToy?.center : nil
             let toyKind = activeToy?.kind ?? .ball
-            let bubbleTarget = (activeLaser == nil && toyCenter == nil) ? bestBubbleTarget(for: eng) : nil
+            let canCatchToy = activeToy?.canBeCaught(by: id) ?? false
+            let bubblePick = (activeLaser == nil && toyCenter == nil)
+                ? bestBubbleTarget(for: eng, excluding: claimedBubbleIDs)
+                : nil
+            if let bubblePick {
+                claimedBubbleIDs.insert(bubblePick.id)
+            }
             let events = eng.step(
                 dt: dt,
                 cursorLocation: cursor,
                 toyLocation: toyCenter,
                 toyKind: toyKind,
+                toyCanBeCaught: canCatchToy,
                 laserLocation: activeLaser,
-                bubbleLocation: bubbleTarget
+                bubbleLocation: bubblePick?.point
             )
 
             if settings.showParticles {
                 emitParticles(events, from: eng)
             }
-            if events.contains(.caughtToy), var toy = activeToy, toy.canBeCaughtByPet {
+            if events.contains(.caughtToy), var toy = activeToy, toy.canBeCaught(by: id) {
                 let caughtKind = toy.kind
-                toy.handlePetCatch(petFacing: eng.facing)
-                activeToy = toy.isActive ? toy : nil
-                if caughtKind == .treat {
-                    SoundAndHapticsEngine.shared.playCrunch()
-                    SoundAndHapticsEngine.shared.playImpact(.light)
-                    store.recordTreatEaten()
-                } else {
-                    SoundAndHapticsEngine.shared.playBounce()
-                    SoundAndHapticsEngine.shared.playBounceHaptic()
-                    store.recordBallCaught()
+                if toy.handlePetCatch(petFacing: eng.facing, catcherID: id) {
+                    activeToy = toy.isActive ? toy : nil
+                    if caughtKind == .treat {
+                        SoundAndHapticsEngine.shared.playCrunch()
+                        SoundAndHapticsEngine.shared.playImpact(.light)
+                        store.recordTreatEaten(for: id)
+                    } else {
+                        SoundAndHapticsEngine.shared.playBounce()
+                        SoundAndHapticsEngine.shared.playBounceHaptic()
+                        store.recordBallCaught(for: id)
+                    }
                 }
             }
             if events.contains(.landed) {
@@ -590,7 +654,7 @@ final class PlaygroundSimulation {
                     }
                     SoundAndHapticsEngine.shared.playHop()
                     SoundAndHapticsEngine.shared.playImpact(.light)
-                    store.recordLaserPounced()
+                    store.recordLaserPounced(for: id)
                 }
             }
 
@@ -606,16 +670,17 @@ final class PlaygroundSimulation {
             return next.age < next.maxAge ? next : nil
         }
 
-        // Floating bubbles physics & multi-pet pop detection
+        // Floating bubbles physics & per-pet pop detection (closest pet gets care credit)
         if !bubbles.isEmpty {
-            let petHitRects: [CGRect] = activePetIDs.compactMap { id in
+            let petHitEntries: [(id: UUID, rect: CGRect, center: CGPoint)] = activePetIDs.compactMap { id in
                 guard let eng = engines[id] else { return nil }
-                return CGRect(
+                let rect = CGRect(
                     x: eng.position.x - 10,
                     y: eng.position.y - 10,
                     width: eng.petSize + 20,
                     height: eng.petSize + 20
                 )
+                return (id: id, rect: rect, center: eng.petCenter)
             }
             var remainingBubbles: [FloatingBubble] = []
             for var b in bubbles {
@@ -628,13 +693,16 @@ final class PlaygroundSimulation {
                 }
                 let pt = CGPoint(x: b.x, y: b.y)
                 let pad = b.radius * 0.65
-                if petHitRects.contains(where: { $0.insetBy(dx: -pad, dy: -pad).contains(pt) }) {
+                let poppedBy = petHitEntries
+                    .filter { $0.rect.insetBy(dx: -pad, dy: -pad).contains(pt) }
+                    .min { hypot($0.center.x - pt.x, $0.center.y - pt.y) < hypot($1.center.x - pt.x, $1.center.y - pt.y) }
+                if let poppedBy {
                     if settings.showParticles {
                         particles.append(FloatingParticle(symbol: "✨", x: b.x, y: b.y))
                     }
                     SoundAndHapticsEngine.shared.playPop()
                     SoundAndHapticsEngine.shared.playImpact(.light)
-                    store.recordBubblePopped()
+                    store.recordBubblePopped(for: poppedBy.id)
                     continue
                 }
                 remainingBubbles.append(b)
@@ -647,18 +715,23 @@ final class PlaygroundSimulation {
             isSleepingUI = sleepingNow
         }
 
-        // Cozy nap energy recharge (tracks primary pet)
-        let primary = primaryEngine
-        if primary.state == .sleeping {
-            napSecondsBuffer += dt
-            if napSecondsBuffer >= 5.0 {
-                store.recordNap(seconds: napSecondsBuffer)
-                napSecondsBuffer = 0
+        // Cozy nap energy recharge independently for EVERY active pet
+        for id in activePetIDs {
+            guard let eng = engines[id] else { continue }
+            if eng.state == .sleeping {
+                let nextBuf = (napSecondsBuffers[id] ?? 0) + dt
+                if nextBuf >= 5.0 {
+                    store.recordNap(seconds: nextBuf, for: id)
+                    napSecondsBuffers[id] = 0
+                } else {
+                    napSecondsBuffers[id] = nextBuf
+                }
+            } else if let pending = napSecondsBuffers[id], pending > 0 {
+                store.recordNap(seconds: pending, for: id)
+                napSecondsBuffers[id] = 0
             }
-        } else if napSecondsBuffer > 0 {
-            store.recordNap(seconds: napSecondsBuffer)
-            napSecondsBuffer = 0
         }
+        let primary = primaryEngine
 
         particles = particles.compactMap { p in
             var q = p
@@ -822,7 +895,7 @@ final class PlaygroundSimulation {
                     if settings.showParticles { emitParticles(ev, from: eng) }
                     SoundAndHapticsEngine.shared.playPurr()
                     SoundAndHapticsEngine.shared.playPurrChime()
-                    store.recordPetted()
+                    store.recordPetted(for: hitID)
                 }
                 pettings[hitID] = detector
             }
@@ -877,7 +950,7 @@ final class PlaygroundSimulation {
             }
             SoundAndHapticsEngine.shared.playPop()
             SoundAndHapticsEngine.shared.playImpact(.light)
-            store.recordBubblePopped()
+            store.recordBubblePopped(for: primaryPetID)
             return
         }
 
@@ -887,7 +960,7 @@ final class PlaygroundSimulation {
             if settings.showParticles { emitParticles(ev, from: eng) }
             SoundAndHapticsEngine.shared.playHop()
             SoundAndHapticsEngine.shared.playPurr()
-            store.recordPetted()
+            store.recordPetted(for: hitID)
         } else if settings.behaviorMode == .followMouse {
             touchTarget = phys
         }
@@ -1763,8 +1836,17 @@ struct PlaygroundView: View {
     }
 
     private func drawPets(in ctx: inout GraphicsContext, size: CGSize) {
+        let draggedID = sim.draggedPetID
+        var draggedEntry: (PetProfile, PetBehaviorEngine)?
         for profile in store.activeProfiles {
             guard let eng = sim.engines[profile.id] else { continue }
+            if profile.id == draggedID {
+                draggedEntry = (profile, eng)
+            } else {
+                drawSinglePet(profile: profile, eng: eng, in: &ctx, size: size)
+            }
+        }
+        if let (profile, eng) = draggedEntry {
             drawSinglePet(profile: profile, eng: eng, in: &ctx, size: size)
         }
     }
@@ -1807,9 +1889,12 @@ struct PlaygroundView: View {
         let bob: CGFloat = (eng.state == .walking || eng.state == .chasingCursor)
             ? -abs(sin(eng.gaitPhase * .pi * 2)) * 3.5 : 0
 
+        let customSprite = selectSprite(for: profile, engine: eng)
+        let usesDedicatedClimbPose = (customSprite?.1 == .climb)
+
         var petCtx = ctx
         petCtx.translateBy(x: left + petSize * 0.5, y: top + petSize + bob)
-        if eng.state == .climbing {
+        if eng.state == .climbing && !usesDedicatedClimbPose {
             petCtx.translateBy(x: 0, y: -petSize * 0.5)
             petCtx.rotate(by: .degrees(eng.facing == .right ? -52 : 52))
             petCtx.translateBy(x: 0, y: petSize * 0.5)
@@ -1819,7 +1904,7 @@ struct PlaygroundView: View {
 
         let accessoryDrawRect: CGRect
         let accessoryAnchor: PetAccessoryAnchor
-        if let (cg, pose) = selectSprite(for: profile, engine: eng) {
+        if let (cg, pose) = customSprite {
             let img = Image(decorative: cg, scale: 1.0)
             // Preserve exact natural aspect ratio and anchor paws cleanly to the bottom edge (never squish!)
             let iw = max(1, CGFloat(cg.width))
@@ -1938,29 +2023,8 @@ struct PlaygroundView: View {
 
     private func selectSprite(for profile: PetProfile, engine: PetBehaviorEngine) -> (CGImage, PetPose)? {
         guard !profile.isBuiltIn else { return nil }
-        let pose: PetPose
-        switch engine.state {
-        case .sleeping: pose = .sleeping
-        case .eating: pose = .petted
-        case .happy: pose = .happy
-        case .falling, .dragged: pose = .jump
-        case .walking, .chasingCursor, .climbing:
-            let runPoses = PetPose.runCyclePoses.filter { profile.fileName(for: $0) != nil }
-            let walkPoses = PetPose.walkCyclePoses.filter { profile.fileName(for: $0) != nil }
-            if engine.state == .chasingCursor && engine.speedRatio > 1.2 && !runPoses.isEmpty {
-                let idx = Int(engine.gaitPhase * Double(runPoses.count)) % runPoses.count
-                pose = runPoses[max(0, idx)]
-            } else if !walkPoses.isEmpty {
-                let frac = engine.gaitPhase.truncatingRemainder(dividingBy: 1.0)
-                let idx = Int(frac * Double(walkPoses.count)) % walkPoses.count
-                pose = walkPoses[max(0, idx)]
-            } else {
-                pose = .idle
-            }
-        default:
-            let cycle = engine.animationPhase.truncatingRemainder(dividingBy: 5.0)
-            pose = (cycle >= 3.2 && cycle < 4.6) ? .idle2 : .idle
-        }
+        let availablePoses = store.availablePoses(for: profile)
+        let pose = engine.preferredPose(availablePoses: availablePoses)
         if let img = store.cgImage(for: profile, pose: pose) {
             return (img, pose)
         }
@@ -1974,18 +2038,83 @@ struct PlaygroundView: View {
 private struct CareAndAccessoriesSheet: View {
     @Environment(PawkeeStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var inspectedPetID: UUID?
+
+    private var targetProfile: PetProfile {
+        if let id = inspectedPetID,
+           let activeMatch = store.activeProfiles.first(where: { $0.id == id }) {
+            return activeMatch
+        }
+        return store.selectedProfile
+    }
 
     var body: some View {
-        let care = store.careState
+        let profile = targetProfile
+        let care = store.careState(for: profile.id)
+        let activeList = store.activeProfiles
+        let isPrimary = (profile.id == store.selectedProfile.id)
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    if activeList.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(activeList) { activePet in
+                                    let selected = activePet.id == profile.id
+                                    let petCare = store.careState(for: activePet.id)
+                                    Button {
+                                        inspectedPetID = activePet.id
+                                        SoundAndHapticsEngine.shared.playImpact(.soft)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if activePet.id == store.selectedProfile.id {
+                                                Image(systemName: "star.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.orange)
+                                            }
+                                            Text(activePet.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                            Text("Lv.\(petCare.bondLevel)")
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundStyle(selected ? .white.opacity(0.9) : .secondary)
+                                            if petCare.equippedAccessory != .none {
+                                                Text(petCare.equippedAccessory.emoji)
+                                                    .font(.caption2)
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.secondary.opacity(0.14)),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(selected ? .white : .primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
                     // Header Card: Mood, Bond Level & Streak
                     VStack(spacing: 10) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(store.selectedProfile.name)
-                                    .font(.title2.bold())
+                                HStack(spacing: 6) {
+                                    Text(profile.name)
+                                        .font(.title2.bold())
+                                    if activeList.count > 1 && !isPrimary {
+                                        Button("Make Primary") {
+                                            store.setPrimaryPet(profile.id)
+                                            SoundAndHapticsEngine.shared.playImpact(.light)
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
                                 Text("Mood: \(care.moodLabel)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
@@ -2038,7 +2167,7 @@ private struct CareAndAccessoriesSheet: View {
                         Text("Accessories")
                             .font(.headline)
 
-                        accessoryLivePreview(care: care)
+                        accessoryLivePreview(profile: profile, care: care)
 
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
                             ForEach(PetAccessory.allCases) { accessory in
@@ -2046,7 +2175,7 @@ private struct CareAndAccessoriesSheet: View {
                                 let equipped = care.equippedAccessory == accessory
                                 Button {
                                     if unlocked {
-                                        store.equipAccessory(accessory)
+                                        store.equipAccessory(accessory, for: profile.id)
                                         SoundAndHapticsEngine.shared.playPurrChime()
                                         SoundAndHapticsEngine.shared.playImpact(.light)
                                     }
@@ -2101,7 +2230,7 @@ private struct CareAndAccessoriesSheet: View {
                                     Spacer()
                                     if !care.accessoryFitOffset.isDefault {
                                         Button("Reset") {
-                                            store.updateAccessoryFitOffset(.zero)
+                                            store.updateAccessoryFitOffset(.zero, for: profile.id)
                                         }
                                         .font(.caption.weight(.semibold))
                                     }
@@ -2110,11 +2239,11 @@ private struct CareAndAccessoriesSheet: View {
                                 fitSlider(
                                     title: "Horizontal",
                                     value: Binding(
-                                        get: { store.careState.accessoryFitOffset.offsetX },
+                                        get: { store.careState(for: profile.id).accessoryFitOffset.offsetX },
                                         set: { val in
-                                            var next = store.careState.accessoryFitOffset
+                                            var next = store.careState(for: profile.id).accessoryFitOffset
                                             next.offsetX = val
-                                            store.updateAccessoryFitOffset(next)
+                                            store.updateAccessoryFitOffset(next, for: profile.id)
                                         }
                                     ),
                                     range: -0.30...0.30
@@ -2123,11 +2252,11 @@ private struct CareAndAccessoriesSheet: View {
                                 fitSlider(
                                     title: "Vertical",
                                     value: Binding(
-                                        get: { store.careState.accessoryFitOffset.offsetY },
+                                        get: { store.careState(for: profile.id).accessoryFitOffset.offsetY },
                                         set: { val in
-                                            var next = store.careState.accessoryFitOffset
+                                            var next = store.careState(for: profile.id).accessoryFitOffset
                                             next.offsetY = val
-                                            store.updateAccessoryFitOffset(next)
+                                            store.updateAccessoryFitOffset(next, for: profile.id)
                                         }
                                     ),
                                     range: -0.30...0.30
@@ -2136,11 +2265,11 @@ private struct CareAndAccessoriesSheet: View {
                                 fitSlider(
                                     title: "Size",
                                     value: Binding(
-                                        get: { store.careState.accessoryFitOffset.scale },
+                                        get: { store.careState(for: profile.id).accessoryFitOffset.scale },
                                         set: { val in
-                                            var next = store.careState.accessoryFitOffset
+                                            var next = store.careState(for: profile.id).accessoryFitOffset
                                             next.scale = val
-                                            store.updateAccessoryFitOffset(next)
+                                            store.updateAccessoryFitOffset(next, for: profile.id)
                                         }
                                     ),
                                     range: 0.60...1.50
@@ -2162,6 +2291,11 @@ private struct CareAndAccessoriesSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .onAppear {
+                if inspectedPetID == nil {
+                    inspectedPetID = store.selectedProfile.id
+                }
+            }
         }
     }
 
@@ -2181,9 +2315,8 @@ private struct CareAndAccessoriesSheet: View {
         }
     }
 
-    private func accessoryLivePreview(care: PetCareState) -> some View {
-        let profile = store.selectedProfile
-        return Canvas { ctx, size in
+    private func accessoryLivePreview(profile: PetProfile, care: PetCareState) -> some View {
+        Canvas { ctx, size in
             let petSize: CGFloat = min(size.width * 0.56, size.height * 0.72)
             let originX = (size.width - petSize) * 0.5
             let originY = size.height - petSize - 8

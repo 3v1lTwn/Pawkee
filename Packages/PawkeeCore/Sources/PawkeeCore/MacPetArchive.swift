@@ -77,7 +77,7 @@ public struct MacPetArchive: Codable, Equatable, Sendable {
 
         // 1. Native MacPet / Pawkee JSON format
         if let archive = try? JSONDecoder().decode(MacPetArchive.self, from: data) {
-            guard archive.formatVersion <= currentVersion else {
+            guard archive.formatVersion >= 1, archive.formatVersion <= currentVersion else {
                 throw MacPetArchiveError.unsupportedVersion(archive.formatVersion)
             }
             guard !archive.idlePNGData.isEmpty else {
@@ -105,7 +105,12 @@ public struct MacPetArchive: Codable, Equatable, Sendable {
             if typedPoses.isEmpty {
                 return created
             }
-            return try storage.savePosePack(for: created.id, poses: typedPoses)
+            do {
+                return try storage.savePosePack(for: created.id, poses: typedPoses)
+            } catch {
+                try? storage.deletePet(id: created.id)
+                throw error
+            }
         }
 
         // 2. WinPet (.winpet) PascalCase JSON format
@@ -196,7 +201,12 @@ public struct MacPetArchive: Codable, Equatable, Sendable {
         if typedPoses.isEmpty {
             return created
         }
-        return try storage.savePosePack(for: created.id, poses: typedPoses)
+        do {
+            return try storage.savePosePack(for: created.id, poses: typedPoses)
+        } catch {
+            try? storage.deletePet(id: created.id)
+            throw error
+        }
     }
 
     private static func decodeBase64Image(_ raw: String?) -> Data? {
@@ -234,6 +244,10 @@ public struct MacPetArchive: Codable, Equatable, Sendable {
             return .idle
         case "idle2", "idlealert", "alert", "curious":
             return .idle2
+        case "groom", "grooming", "lick", "licking", "wash":
+            return .groom
+        case "stretch", "stretching", "yawn", "bow":
+            return .stretch
         case "walk1", "walk", "walka", "walkcontacta":
             return .walk1
         case "walk2", "walkb", "walkpassinga":
@@ -242,14 +256,26 @@ public struct MacPetArchive: Codable, Equatable, Sendable {
             return .walk3
         case "walk4", "walkd", "walkpassingb":
             return .walk4
-        case "run1", "run", "runa", "runextended":
+        case "run1", "run", "runa", "runreach", "runextended":
             return .run1
         case "run2", "runb", "rungathered":
             return .run2
+        case "run3", "runc", "runcontact":
+            return .run3
+        case "run4", "rund", "runpushoff", "runairborne", "runleap":
+            return .run4
         case "jump", "jumping", "air", "midair", "leap", "fall", "falling":
             return .jump
+        case "pounce", "pouncing", "swat", "bat", "attack":
+            return .pounce
+        case "climb", "climbing", "wallclimb":
+            return .climb
+        case "dragged", "drag", "held", "dangle", "dangling", "pickedup":
+            return .dragged
         case "happy", "play", "playing", "excited", "joy":
             return .happy
+        case "love", "purr", "purring", "bliss", "cuddle":
+            return .love
         case "petted", "eat", "eating", "treat", "pet", "petting":
             return .petted
         case "sleeping", "sleep", "nap", "napping":

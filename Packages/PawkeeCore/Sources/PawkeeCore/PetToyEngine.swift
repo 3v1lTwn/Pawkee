@@ -42,8 +42,11 @@ public struct PetToyEngine: Sendable {
     public private(set) var squashY: CGFloat = 1.0
     public private(set) var batCount: Int = 0
     public let maxBats: Int
+    /// Identifier of the pet that most recently caught/batted this toy (used for fair multi-pet rallies).
+    public private(set) var lastCatcherID: UUID?
 
     private var catchCooldown: Double = 0
+    private var samePetCooldown: Double = 0
     private var dragIdleTime: Double = 0
 
     public static let gravity: CGFloat = 1350
@@ -79,6 +82,17 @@ public struct PetToyEngine: Sendable {
         isActive && !isDragged && catchCooldown <= 0
     }
 
+    /// Returns whether `petID` can currently catch or bat the toy.
+    /// In multi-pet play, the pet that just batted a ball has a slightly longer cooldown than teammates
+    /// so multiple pets rally the ball back and forth fairly instead of one pet hogging every hit.
+    public func canBeCaught(by petID: UUID?) -> Bool {
+        guard canBeCaughtByPet else { return false }
+        if let petID, let lastCatcherID, petID == lastCatcherID, samePetCooldown > 0 {
+            return false
+        }
+        return true
+    }
+
     public mutating func beginDrag() {
         guard isActive else { return }
         isDragged = true
@@ -86,6 +100,8 @@ public struct PetToyEngine: Sendable {
         dragIdleTime = 0
         squashY = 1.06
         batCount = 0
+        lastCatcherID = nil
+        samePetCooldown = 0
         age = max(0, age - 4.0)
     }
 
@@ -120,6 +136,9 @@ public struct PetToyEngine: Sendable {
 
         if catchCooldown > 0 {
             catchCooldown = max(0, catchCooldown - dt)
+        }
+        if samePetCooldown > 0 {
+            samePetCooldown = max(0, samePetCooldown - dt)
         }
         squashY += (1.0 - squashY) * min(1.0, fdt * 14.0)
 
@@ -242,19 +261,25 @@ public struct PetToyEngine: Sendable {
     }
 
     /// Called when a pet reaches the toy: treats are consumed; balls get playfully batted with natural arcs!
-    public mutating func handlePetCatch(petFacing: PetFacing) {
-        guard canBeCaughtByPet else { return }
+    /// Returns `true` if the catch/bat was accepted, or `false` if blocked by cooldown/drag/inactive state.
+    @discardableResult
+    public mutating func handlePetCatch(petFacing: PetFacing, catcherID: UUID? = nil) -> Bool {
+        guard canBeCaught(by: catcherID) else { return false }
 
         switch kind {
         case .treat:
+            lastCatcherID = catcherID
             isActive = false
+            return true
         case .ball:
             batCount += 1
+            lastCatcherID = catcherID
             if batCount >= maxBats {
                 isActive = false
-                return
+                return true
             }
-            catchCooldown = 0.30
+            catchCooldown = 0.25
+            samePetCooldown = (catcherID != nil) ? 0.55 : 0
             squashY = 0.68
 
             // Bat toward open space if near a screen edge, otherwise bat in the pet's facing direction
@@ -274,6 +299,7 @@ public struct PetToyEngine: Sendable {
             let vx: CGFloat = dir * (isHighVolley ? 310 : 440)
             let vy: CGFloat = isHighVolley ? 520 : 340
             velocity = CGVector(dx: vx, dy: vy)
+            return true
         }
     }
 

@@ -165,6 +165,135 @@ struct PetCharacterSystemTests {
         }
     }
 
+    @Test("SpriteSheetLayout invariants, 4x4 Ultra & 4x5 Director's Cut prompts and slicing")
+    func boostedHighDensityGrids() throws {
+        // Every layout must have exact columns * rows unique poses and non-empty summary
+        for layout in SpriteSheetLayout.allCases {
+            #expect(layout.posesInOrder.count == layout.columns * layout.rows)
+            #expect(Set(layout.posesInOrder).count == layout.posesInOrder.count)
+            #expect(!layout.poseSummary.isEmpty)
+        }
+
+        // 4x4 Ultra prompt
+        let p4x4 = SpriteSheetPromptBuilder.prompt(style: .photorealistic, layout: .grid4x4)
+        #expect(p4x4.contains("4 columns × 4 rows"))
+        #expect(p4x4.contains("1:1 square"))
+        #expect(p4x4.contains("Run Push-Off"))
+        #expect(p4x4.contains("Pounce / Swat"))
+        #expect(p4x4.contains("Climb"))
+        #expect(p4x4.localizedCaseInsensitiveContains("Accessory-ready"))
+
+        // 4x5 Director's Cut prompt
+        let p4x5 = SpriteSheetPromptBuilder.prompt(style: .studio3D, layout: .grid4x5)
+        #expect(p4x5.contains("4 columns × 5 rows"))
+        #expect(p4x5.contains("4:5 portrait"))
+        #expect(p4x5.contains("Held / Dangling"))
+        #expect(p4x5.contains("Grooming"))
+        #expect(p4x5.contains("Stretch"))
+        #expect(p4x5.contains("Purr / Love"))
+
+        // Slice 4x4 (16 poses) and 4x5 (20 poses)
+        let slicer = SpriteSheetSlicer(maxDimension: 128)
+
+        let sheet4x4 = try makeSolidPNG(width: 400, height: 400)
+        let sliced4x4 = try slicer.slice(imageData: sheet4x4, layout: .grid4x4, removeBackground: false)
+        #expect(sliced4x4.poses.count == 16)
+        for pose in SpriteSheetLayout.grid4x4.posesInOrder {
+            #expect(sliced4x4.poses[pose] != nil)
+        }
+
+        let sheet4x5 = try makeSolidPNG(width: 400, height: 500)
+        let sliced4x5 = try slicer.slice(imageData: sheet4x5, layout: .grid4x5, removeBackground: false)
+        #expect(sliced4x5.poses.count == 20)
+        for pose in SpriteSheetLayout.grid4x5.posesInOrder {
+            #expect(sliced4x5.poses[pose] != nil)
+        }
+
+        // Undersized 4x5 sheet is rejected cleanly
+        let tiny4x5 = try makeSolidPNG(width: 60, height: 60)
+        #expect(throws: SpriteSheetError.slicingFailed) {
+            try slicer.slice(imageData: tiny4x5, layout: .grid4x5, removeBackground: false)
+        }
+    }
+
+    @Test("PetBehaviorEngine preferredPose selects love/pounce/climb/dragged/groom/stretch accurately without squashY flicker")
+    func preferredPoseSelectionAndFallbacks() {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let poses4x5 = Set(SpriteSheetLayout.grid4x5.posesInOrder)
+        let poses4x4 = Set(SpriteSheetLayout.grid4x4.posesInOrder)
+        let poses4x3 = Set(SpriteSheetLayout.grid4x3.posesInOrder)
+
+        // 1. Petting stays `.love` for the ENTIRE 1.6s petting duration (even after squashY recovers past 0.96)
+        var petEngine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .stayPut)
+        _ = petEngine.handlePetted()
+        #expect(petEngine.happyStyle == .purr)
+        for _ in 0..<80 { // 80 * 1/60s = 1.33s (well past squashY recovery at 0.11s)
+            _ = petEngine.step(dt: 1.0 / 60.0)
+            #expect(petEngine.state == .happy)
+            #expect(petEngine.preferredPose(availablePoses: poses4x5) == .love)
+            #expect(petEngine.preferredPose(availablePoses: poses4x4) == .happy)
+            #expect(petEngine.preferredPose(availablePoses: poses4x3) == .happy)
+        }
+
+        // 2. Clicking hops and lands with squashY = 0.84, but NEVER falsely triggers `.love`
+        var clickEngine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .stayPut)
+        _ = clickEngine.handleClick()
+        #expect(clickEngine.happyStyle == .joyful)
+        for _ in 0..<80 {
+            _ = clickEngine.step(dt: 1.0 / 60.0)
+            if clickEngine.state == .happy {
+                #expect(clickEngine.preferredPose(availablePoses: poses4x5) == .happy)
+            }
+        }
+
+        // 3. Quick pounce stays `.pounce` continuously through the entire arc (including apex where velocity.dy ~ 0)
+        var pounceEngine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .stayPut)
+        pounceEngine.triggerQuickPounce(towardX: 500)
+        #expect(pounceEngine.happyStyle == .pounce)
+        var sawApex = false
+        for _ in 0..<22 {
+            _ = pounceEngine.step(dt: 1.0 / 60.0)
+            if pounceEngine.state == .happy {
+                if abs(pounceEngine.velocity.dy) <= 25 { sawApex = true }
+                #expect(pounceEngine.preferredPose(availablePoses: poses4x5) == .pounce)
+                #expect(pounceEngine.preferredPose(availablePoses: poses4x4) == .pounce)
+                #expect(pounceEngine.preferredPose(availablePoses: poses4x3) == .happy)
+            }
+        }
+        #expect(sawApex, "Pounce arc should pass through apex without flickering out of .pounce")
+
+        // 4. Dragged pose uses `.dragged` on 4x5 and falls back to `.jump` on 4x4/4x3
+        var dragEngine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .stayPut)
+        dragEngine.beginDrag()
+        #expect(dragEngine.preferredPose(availablePoses: poses4x5) == .dragged)
+        #expect(dragEngine.preferredPose(availablePoses: poses4x4) == .jump)
+        #expect(dragEngine.preferredPose(availablePoses: poses4x3) == .jump)
+
+        // 5. Idle personality cycle visits idle, idle2, groom, and stretch on 4x5
+        var idleEngine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .stayPut)
+        var seenIdlePoses: Set<PetPose> = []
+        for _ in 0..<120 { // 12 seconds at 0.1s/step
+            _ = idleEngine.step(dt: 0.1)
+            seenIdlePoses.insert(idleEngine.preferredPose(availablePoses: poses4x5))
+        }
+        #expect(seenIdlePoses == Set(PetPose.idleCyclePoses))
+
+        // 6. Fast laser sprint cycles all 4 run frames on 4x4/4x5 and 2 run frames on 4x3
+        var runEngine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .roam)
+        runEngine.setPosition(CGPoint(x: 20, y: 0))
+        var seen4x4Runs: Set<PetPose> = []
+        var seen4x3Runs: Set<PetPose> = []
+        for _ in 0..<90 {
+            _ = runEngine.step(dt: 1.0 / 60.0, laserLocation: CGPoint(x: 780, y: 20))
+            if runEngine.state == .chasingCursor && runEngine.speedRatio > 1.15 {
+                seen4x4Runs.insert(runEngine.preferredPose(availablePoses: poses4x4))
+                seen4x3Runs.insert(runEngine.preferredPose(availablePoses: poses4x3))
+            }
+        }
+        #expect(seen4x4Runs == Set(PetPose.runCyclePoses))
+        #expect(seen4x3Runs == Set([.run1, .run2]))
+    }
+
     private func imagePixelSize(of pngData: Data) throws -> CGSize {
         let source = try #require(CGImageSourceCreateWithData(pngData as CFData, nil))
         let cg = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))

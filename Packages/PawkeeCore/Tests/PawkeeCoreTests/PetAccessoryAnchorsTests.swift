@@ -202,4 +202,36 @@ struct PetAccessoryAnchorsTests {
             #expect(roundTripped.accessoryFitOffset == updated.accessoryFitOffset)
         }
     }
+
+    @Test("Stretch pose locks onto lowered right head instead of raised left rump, and vertical climb/dragged poses anchor centered head")
+    func newPoseAnchors() {
+        // Stretch silhouette (top-left coordinates: y=0 top, y=96 bottom):
+        // Raised rump on left (x: 10..60, y: 12..68), lowered head on far right (x: 88..118, y: 48..78)
+        let stretchImg = makeSilhouette(width: 128, height: 96) { ctx in
+            // Raised left rump near top
+            ctx.fill(CGRect(x: 10, y: 12, width: 50, height: 56))
+            // Mid torso sloping down toward front paws
+            ctx.fill(CGRect(x: 55, y: 44, width: 35, height: 32))
+            // Lowered head on far right near floor
+            ctx.fill(CGRect(x: 88, y: 48, width: 30, height: 30))
+        }
+        let stretchAnchor = PetAccessoryAnchors.detect(in: stretchImg, isSideProfileFacingRight: true, pose: .stretch)
+        #expect(stretchAnchor.headTop.x > 0.72, "Stretch head anchor should lock onto far-right lowered head, not left rump")
+        #expect(stretchAnchor.headTop.y > 0.40, "Stretch headTop.y should reflect the lowered head position")
+
+        // Vertical climb / dragged silhouette (top-left coordinates): tall upright body (64x112) with head centered at top
+        let verticalImg = makeSilhouette(width: 64, height: 112) { ctx in
+            // Centered head near top (y: 6..34)
+            ctx.fill(CGRect(x: 18, y: 6, width: 28, height: 28))
+            // Narrower vertical body below (y: 34..100)
+            ctx.fill(CGRect(x: 20, y: 34, width: 24, height: 66))
+        }
+        for pose in [PetPose.climb, .dragged] {
+            let anchor = PetAccessoryAnchors.detect(in: verticalImg, isSideProfileFacingRight: true, pose: pose)
+            #expect(anchor.headTop.x >= 0.35 && anchor.headTop.x <= 0.65)
+            #expect(anchor.headTop.y < 0.15)
+            #expect(anchor.eyeCenter.y > anchor.headTop.y)
+            #expect(anchor.neck.y > anchor.eyeCenter.y)
+        }
+    }
 }

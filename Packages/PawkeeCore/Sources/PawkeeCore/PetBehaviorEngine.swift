@@ -13,6 +13,12 @@ public enum PetState: String, Equatable, Sendable {
     case sleeping
 }
 
+public enum PetHappyStyle: String, Equatable, Sendable {
+    case joyful
+    case pounce
+    case purr
+}
+
 public enum PetFacing: String, Codable, Equatable, Sendable {
     case left
     case right
@@ -33,6 +39,7 @@ public struct PetBehaviorEngine: Sendable {
     public private(set) var position: CGPoint
     public private(set) var velocity: CGVector = .zero
     public private(set) var state: PetState = .idle
+    public private(set) var happyStyle: PetHappyStyle = .joyful
     public private(set) var facing: PetFacing = .right
     public private(set) var animationPhase: Double = 0
     /// Distance-driven gait cycle phase (1.0 = one complete walk/run cycle), preventing foot-sliding at any speed.
@@ -63,6 +70,8 @@ public struct PetBehaviorEngine: Sendable {
     public var movementSpeed: CGFloat
     /// Visible window rectangles in AppKit screen space whose top edges (`maxY`) can act as perch surfaces.
     public var perchSurfaces: [CGRect] = []
+    /// Optional center positions of other active pets (used to prevent shelf overcrowding and stacking).
+    public var otherPetPositions: [CGPoint] = []
     public var perchOnWindows: Bool = true
     /// When enabled in Roam mode, the pet can spontaneously hop up onto reachable open windows.
     public var autonomousLiving: Bool = true
@@ -107,7 +116,79 @@ public struct PetBehaviorEngine: Sendable {
         let startX = screenBounds.midX - safeSize / 2
         let startY = screenBounds.minY
         self.position = CGPoint(x: startX, y: startY)
+        self.stateDuration = 1.4 + nextUnitRandom() * 2.2
         clampToScreen()
+    }
+
+    /// Deterministic non-zero 64-bit FNV-1a seed derived from a pet's UUID.
+    public static func deterministicSeed(for id: UUID) -> UInt64 {
+        let bytes = withUnsafeBytes(of: id.uuid) { Array($0) }
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for b in bytes {
+            hash ^= UInt64(b)
+            hash = hash &* 0x0000_0100_0000_01B3
+        }
+        return hash == 0 ? 0x5EED_CAFE_1234 : hash
+    }
+
+    /// Computes evenly spaced floor spawn positions for `count` simultaneous pets inside `screenBounds`.
+    public static func spawnPositions(
+        count: Int,
+        in screenBounds: CGRect,
+        petSize: CGFloat
+    ) -> [CGPoint] {
+        guard count > 0 else { return [] }
+        let safeSize = max(32, petSize.isFinite ? petSize : 128)
+        let minX = screenBounds.minX
+        let maxX = max(minX, screenBounds.maxX - safeSize)
+        let y = screenBounds.minY
+        if count == 1 {
+            let x = min(max(screenBounds.midX - safeSize * 0.5, minX), maxX)
+            return [CGPoint(x: x, y: y)]
+        }
+        return (0..<count).map { idx in
+            let fraction = CGFloat(idx + 1) / CGFloat(count + 1)
+            let rawX = screenBounds.minX + screenBounds.width * fraction - safeSize * 0.5
+            let clampedX = min(max(rawX, minX), maxX)
+            return CGPoint(x: clampedX, y: y)
+        }
+    }
+
+    /// Picks a floor spawn position for a newly added pet that maximizes horizontal clearance from `existingPositions`.
+    public static func nextSpawnPosition(
+        existingPositions: [CGPoint],
+        in screenBounds: CGRect,
+        petSize: CGFloat
+    ) -> CGPoint {
+        let safeSize = max(32, petSize.isFinite ? petSize : 128)
+        let minX = screenBounds.minX
+        let maxX = max(minX, screenBounds.maxX - safeSize)
+        let y = screenBounds.minY
+        let centerX = min(max(screenBounds.midX - safeSize * 0.5, minX), maxX)
+        guard !existingPositions.isEmpty, maxX > minX + 1 else {
+            return CGPoint(x: centerX, y: y)
+        }
+
+        let span = maxX - minX
+        let sampleCount = 13
+        var bestX = centerX
+        var bestMinDist: CGFloat = -1
+        var bestCenterBias: CGFloat = .greatestFiniteMagnitude
+
+        for i in 0..<sampleCount {
+            let t = 0.08 + 0.84 * (CGFloat(i) / CGFloat(sampleCount - 1))
+            let candidateX = minX + span * t
+            let minDist = existingPositions.reduce(CGFloat.greatestFiniteMagnitude) { acc, pt in
+                min(acc, abs(candidateX - pt.x))
+            }
+            let centerBias = abs(candidateX - centerX)
+            if minDist > bestMinDist + 1.0 || (abs(minDist - bestMinDist) <= 1.0 && centerBias < bestCenterBias) {
+                bestMinDist = minDist
+                bestCenterBias = centerBias
+                bestX = candidateX
+            }
+        }
+        return CGPoint(x: min(max(bestX, minX), maxX), y: y)
     }
 
     /// Floor Y coordinate in AppKit screen space.
@@ -136,6 +217,7 @@ public struct PetBehaviorEngine: Sendable {
         cursorLocation: CGPoint? = nil,
         toyLocation: CGPoint? = nil,
         toyKind: PetToyKind = .ball,
+        toyCanBeCaught: Bool = true,
         laserLocation: CGPoint? = nil,
         bubbleLocation: CGPoint? = nil
     ) -> [PetInteractionEvent] {
@@ -217,7 +299,14 @@ public struct PetBehaviorEngine: Sendable {
                 if let laser = laserLocation {
                     stepChasingLaser(dt: dt, laserLocation: laser, support: support)
                 } else if let toy = toyLocation {
-                    stepChasingToy(dt: dt, toyLocation: toy, toyKind: toyKind, support: support, events: &events)
+                    stepChasingToy(
+                        dt: dt,
+                        toyLocation: toy,
+                        toyKind: toyKind,
+                        toyCanBeCaught: toyCanBeCaught,
+                        support: support,
+                        events: &events
+                    )
                 } else if let bubble = bubbleLocation {
                     stepChasingBubble(dt: dt, bubbleLocation: bubble, support: support)
                 } else {
@@ -237,6 +326,7 @@ public struct PetBehaviorEngine: Sendable {
             wakeUp()
         }
         state = .happy
+        happyStyle = .joyful
         stateTimer = 0
         stateDuration = 1.4
         velocity = CGVector(dx: 0, dy: 260)
@@ -258,6 +348,7 @@ public struct PetBehaviorEngine: Sendable {
             }
         }
         state = .happy
+        happyStyle = .pounce
         stateTimer = 0
         stateDuration = 0.38
         velocity = CGVector(dx: dxVel, dy: 225)
@@ -270,6 +361,7 @@ public struct PetBehaviorEngine: Sendable {
             wakeUp()
         }
         state = .happy
+        happyStyle = .purr
         stateTimer = 0
         stateDuration = 1.6
         velocity.dx = 0
@@ -486,6 +578,7 @@ public struct PetBehaviorEngine: Sendable {
 
         if stateTimer >= stateDuration && position.y <= supportY + 0.5 {
             state = .idle
+            happyStyle = .joyful
             stateTimer = 0
             stateDuration = 2.0
         }
@@ -549,6 +642,7 @@ public struct PetBehaviorEngine: Sendable {
            laserLocation.y < position.y + petSize * 2.10 {
             facing = desiredDir > 0 ? .right : .left
             state = .happy
+            happyStyle = .pounce
             stateTimer = 0
             stateDuration = 0.45
             velocity = CGVector(dx: desiredDir * movementSpeed * 0.75, dy: 420)
@@ -617,6 +711,7 @@ public struct PetBehaviorEngine: Sendable {
            bubbleLocation.y < position.y + petSize * 2.45 {
             facing = desiredDir > 0 ? .right : .left
             state = .happy
+            happyStyle = .pounce
             stateTimer = 0
             stateDuration = 0.48
             let neededRise = max(48, bubbleLocation.y - (position.y + petSize * 0.55))
@@ -666,6 +761,7 @@ public struct PetBehaviorEngine: Sendable {
         dt: Double,
         toyLocation: CGPoint,
         toyKind: PetToyKind,
+        toyCanBeCaught: Bool,
         support: CGRect?,
         events: inout [PetInteractionEvent]
     ) {
@@ -675,6 +771,11 @@ public struct PetBehaviorEngine: Sendable {
 
         if abs(dx) <= petSize * 0.42 && abs(dy) <= petSize * 0.75 {
             facing = desiredDir > 0 ? .right : .left
+            guard toyCanBeCaught else {
+                state = .idle
+                velocity = .zero
+                return
+            }
             stateTimer = 0
             if toyKind == .treat {
                 state = .eating
@@ -686,6 +787,7 @@ public struct PetBehaviorEngine: Sendable {
                 events.append(.heart)
             } else {
                 state = .happy
+                happyStyle = .pounce
                 stateDuration = 0.42
                 velocity = CGVector(dx: desiredDir * 90, dy: 270)
                 squashY = 1.24
@@ -702,6 +804,7 @@ public struct PetBehaviorEngine: Sendable {
            toyLocation.y < position.y + petSize * 1.95 {
             facing = desiredDir > 0 ? .right : .left
             state = .happy
+            happyStyle = .pounce
             stateTimer = 0
             stateDuration = 0.55
             velocity = CGVector(dx: desiredDir * movementSpeed * 0.9, dy: 430)
@@ -1028,9 +1131,15 @@ public struct PetBehaviorEngine: Sendable {
     private mutating func leapOntoWindow(_ surface: CGRect) {
         let minLandX = surface.minX + 20
         let maxLandX = max(minLandX, surface.maxX - petSize - 20)
-        let preferredX = (petCenter.x < surface.midX)
-            ? min(maxLandX, minLandX + 45)
-            : max(minLandX, maxLandX - 45)
+        let preferredX: CGFloat
+        if let occupant = otherPetPositions.first(where: { isPosition($0, perchedOn: surface) }) {
+            // Land on the opposite side of a wide shelf from an already-perched pet
+            preferredX = occupant.x < surface.midX ? maxLandX : minLandX
+        } else {
+            preferredX = (petCenter.x < surface.midX)
+                ? min(maxLandX, minLandX + 45)
+                : max(minLandX, maxLandX - 45)
+        }
         let landingX = min(max(preferredX, minLandX), maxLandX)
 
         let targetTopY = surface.maxY
@@ -1070,12 +1179,29 @@ public struct PetBehaviorEngine: Sendable {
         return best
     }
 
+    private func isPosition(_ center: CGPoint, perchedOn surface: CGRect) -> Bool {
+        let footY = center.y - petSize * 0.5
+        return center.x >= surface.minX - 10
+            && center.x <= surface.maxX + 10
+            && abs(footY - surface.maxY) <= petSize * 0.65
+    }
+
+    private func isPerchCrowded(_ surface: CGRect) -> Bool {
+        guard !otherPetPositions.isEmpty else { return false }
+        let occupants = otherPetPositions.reduce(0) { count, center in
+            count + (isPosition(center, perchedOn: surface) ? 1 : 0)
+        }
+        let capacity = max(1, Int(floor(surface.width / max(1, petSize * 1.35))))
+        return occupants >= capacity
+    }
+
     private func approachingWindowEdge(movingDir: CGFloat) -> CGRect? {
         let centerX = petCenter.x
         for surface in perchSurfaces {
             let topY = surface.maxY
             guard topY > floorY + 35, topY <= maxY - 12 else { continue }
             guard surface.width >= petSize * 1.15 else { continue }
+            guard !isPerchCrowded(surface) else { continue }
             // Walking right toward the window's left edge
             if movingDir > 0 && centerX >= surface.minX - 110 && centerX <= surface.minX + 20 {
                 return surface
@@ -1096,6 +1222,7 @@ public struct PetBehaviorEngine: Sendable {
             let topY = surface.maxY
             guard topY > floorY + 35, topY <= maxY - 12 else { continue }
             guard surface.width >= petSize * 1.15 else { continue }
+            guard !isPerchCrowded(surface) else { continue }
             if centerX >= surface.minX - 260 && centerX <= surface.maxX + 260 {
                 let dist = abs(centerX - surface.midX)
                 if dist < bestDist {
@@ -1172,17 +1299,41 @@ public struct PetBehaviorEngine: Sendable {
             enterIdle()
             return
         }
-        // Pick a destination at least 80pt away when space permits
-        var candidate = minBoundX + CGFloat(nextUnitRandom()) * span
-        if abs(candidate - position.x) < min(80, span * 0.4) {
-            let midX = (minBoundX + maxBoundX) * 0.5
-            candidate = position.x < midX ? maxBoundX - 10 : minBoundX + 10
-            candidate = min(max(candidate, minBoundX), maxBoundX)
+        // Pick a destination at least 80pt away when space permits; when other pets share the same elevation,
+        // prefer a spot with comfortable horizontal clearance so pets naturally spread out.
+        let sameLevelOthers = otherPetPositions.filter { abs($0.y - petCenter.y) <= petSize * 0.75 }
+        let attempts = sameLevelOthers.isEmpty ? 1 : 4
+        var bestCandidate = minBoundX + CGFloat(nextUnitRandom()) * span
+        var bestClearance: CGFloat = -1
+
+        for _ in 0..<attempts {
+            var candidate = minBoundX + CGFloat(nextUnitRandom()) * span
+            if abs(candidate - position.x) < min(80, span * 0.4) {
+                let midX = (minBoundX + maxBoundX) * 0.5
+                candidate = position.x < midX ? maxBoundX - 10 : minBoundX + 10
+                candidate = min(max(candidate, minBoundX), maxBoundX)
+            }
+            if sameLevelOthers.isEmpty {
+                bestCandidate = candidate
+                break
+            }
+            let candidateCenterX = candidate + petSize * 0.5
+            let clearance = sameLevelOthers.reduce(CGFloat.greatestFiniteMagnitude) { acc, other in
+                min(acc, abs(candidateCenterX - other.x))
+            }
+            if clearance > bestClearance {
+                bestClearance = clearance
+                bestCandidate = candidate
+            }
+            if clearance >= petSize * 0.75 {
+                break
+            }
         }
-        walkTargetX = candidate
+
+        walkTargetX = bestCandidate
         // Natural pace variation: leisurely stroll (0.78×) to brisk curious trot (1.18×)
         roamSpeedMultiplier = CGFloat(0.78 + nextUnitRandom() * 0.40)
-        facing = candidate >= position.x ? .right : .left
+        facing = bestCandidate >= position.x ? .right : .left
         state = .walking
         stateTimer = 0
     }
@@ -1219,6 +1370,72 @@ public struct PetBehaviorEngine: Sendable {
             return target
         }
         return current + (target > current ? maxDelta : -maxDelta)
+    }
+
+    /// Selects the best animation pose for the current engine state given the poses available in a profile.
+    /// Gracefully falls back for smaller packs (4×3, 4×2, 3×2, 2×2) and single-photo pets.
+    public func preferredPose(availablePoses: Set<PetPose>) -> PetPose {
+        switch state {
+        case .sleeping:
+            return .sleeping
+        case .eating:
+            return .petted
+        case .dragged:
+            return availablePoses.contains(.dragged) ? .dragged : .jump
+        case .falling:
+            return .jump
+        case .climbing:
+            if availablePoses.contains(.climb) {
+                return .climb
+            }
+            let walkPoses = PetPose.walkCyclePoses.filter { availablePoses.contains($0) }
+            if !walkPoses.isEmpty {
+                let frac = max(0, gaitPhase.truncatingRemainder(dividingBy: 1.0))
+                let idx = Int(frac * Double(walkPoses.count)) % walkPoses.count
+                return walkPoses[idx]
+            }
+            return .idle
+        case .happy:
+            switch happyStyle {
+            case .pounce:
+                return availablePoses.contains(.pounce) ? .pounce : .happy
+            case .purr:
+                return availablePoses.contains(.love) ? .love : .happy
+            case .joyful:
+                return .happy
+            }
+        case .walking, .chasingCursor:
+            let runPoses = PetPose.runCyclePoses.filter { availablePoses.contains($0) }
+            let walkPoses = PetPose.walkCyclePoses.filter { availablePoses.contains($0) }
+            if state == .chasingCursor && speedRatio > 1.15 && !runPoses.isEmpty {
+                let frac = max(0, gaitPhase.truncatingRemainder(dividingBy: 1.0))
+                let idx = Int(frac * Double(runPoses.count)) % runPoses.count
+                return runPoses[idx]
+            } else if !walkPoses.isEmpty {
+                let frac = max(0, gaitPhase.truncatingRemainder(dividingBy: 1.0))
+                let idx = Int(frac * Double(walkPoses.count)) % walkPoses.count
+                return walkPoses[idx]
+            }
+            return .idle
+        case .idle:
+            let hasIdle2 = availablePoses.contains(.idle2)
+            let hasGroom = availablePoses.contains(.groom)
+            let hasStretch = availablePoses.contains(.stretch)
+            if hasGroom || hasStretch {
+                let cycle = max(0, animationPhase.truncatingRemainder(dividingBy: 12.0))
+                if cycle >= 3.0 && cycle < 4.5, hasIdle2 {
+                    return .idle2
+                } else if cycle >= 6.5 && cycle < 8.4, hasGroom {
+                    return .groom
+                } else if cycle >= 10.0 && cycle < 11.4, hasStretch {
+                    return .stretch
+                }
+                return .idle
+            } else {
+                let cycle = max(0, animationPhase.truncatingRemainder(dividingBy: 5.0))
+                return (cycle >= 3.2 && cycle < 4.6 && hasIdle2) ? .idle2 : .idle
+            }
+        }
     }
 
     private mutating func nextUnitRandom() -> Double {
