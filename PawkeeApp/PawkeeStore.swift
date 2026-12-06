@@ -8,6 +8,12 @@ import SwiftUI
 import WidgetKit
 #endif
 
+enum PawkeeTab: Hashable {
+    case playground
+    case studio
+    case settings
+}
+
 @MainActor
 @Observable
 final class PawkeeStore {
@@ -15,11 +21,17 @@ final class PawkeeStore {
 
     var profiles: [PetProfile] = []
     var settings: PetSettings = PetSettings()
+    var selectedTab: PawkeeTab = .playground
+    var pendingToySpawn: PetToyKind?
     var isImporting = false
     var statusMessage: String?
     var errorMessage: String?
 
     private var imageCache: [String: CGImage] = [:]
+
+    var wallpaperURL: URL {
+        storage.baseDirectory.appendingPathComponent("wallpaper.png")
+    }
 
     init(storage: PetStorage = PetStorage()) {
         self.storage = storage
@@ -30,7 +42,7 @@ final class PawkeeStore {
             settings.selectedPetID = PetProfile.builtInDefaultID
             saveSettings()
         }
-        syncWidgetSnapshot(status: "Ready to play", emoji: "🐾")
+        syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
     }
 
     var selectedProfile: PetProfile {
@@ -46,10 +58,30 @@ final class PawkeeStore {
         guard profiles.contains(where: { $0.id == id }) else { return }
         settings.selectedPetID = id
         saveSettings()
-        syncWidgetSnapshot(status: "Ready to play", emoji: "🐾")
+        syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
         let profile = selectedProfile
         Task { @MainActor in
             await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
+        }
+    }
+
+    func renamePet(id: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, id != PetProfile.builtInDefaultID else { return }
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index].name = trimmed
+        do {
+            try storage.saveProfiles(profiles)
+            profiles = storage.loadProfiles()
+            if settings.selectedPetID == id {
+                syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
+                let profile = selectedProfile
+                Task { @MainActor in
+                    await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -62,7 +94,7 @@ final class PawkeeStore {
                 saveSettings()
             }
             imageCache.removeAll()
-            syncWidgetSnapshot(status: "Ready to play", emoji: "🐾")
+            syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
             let profile = selectedProfile
             Task { @MainActor in
                 await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
@@ -74,26 +106,65 @@ final class PawkeeStore {
 
     func cgImage(for profile: PetProfile, pose: PetPose) -> CGImage? {
         guard !profile.isBuiltIn else { return nil }
-        guard let fileName = profile.fileName(for: pose) else { return nil }
-        if let cached = imageCache[fileName] { return cached }
-        guard let data = storage.loadPoseImageData(for: profile, pose: pose),
-              let src = CGImageSourceCreateWithData(data as CFData, nil),
-              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-            return nil
+        if let fileName = profile.fileName(for: pose) {
+            if let cached = imageCache[fileName] { return cached }
+            if let data = storage.loadPoseImageData(for: profile, pose: pose),
+               let src = CGImageSourceCreateWithData(data as CFData, nil),
+               let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                imageCache[fileName] = img
+                return img
+            }
         }
-        imageCache[fileName] = img
-        return img
+        // Single-photo pets have no poseFileNames; also fall back for missing .idle pose.
+        if (!profile.hasPosePack || pose == .idle), let baseFileName = profile.imageFileName {
+            if let cached = imageCache[baseFileName] { return cached }
+            if let data = storage.loadImageData(for: profile),
+               let src = CGImageSourceCreateWithData(data as CFData, nil),
+               let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                imageCache[baseFileName] = img
+                return img
+            }
+        }
+        return nil
     }
 
-    func importSpriteSheet(data: Data, name: String) async {
+    func importSinglePhoto(data: Data, name: String) async {
         isImporting = true
         errorMessage = nil
-        statusMessage = "Slicing 12 poses on-device with Apple Vision..."
+        statusMessage = "Removing background on-device with Apple Vision..."
+        defer { isImporting = false }
+
+        do {
+            let processed = try await Task.detached(priority: .userInitiated) {
+                try PetImageProcessor().process(imageData: data, removeBackground: true)
+            }.value
+
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalName = trimmedName.isEmpty ? "My Pet" : trimmedName
+            let profile = try storage.addPet(
+                name: finalName,
+                pngData: processed.pngData,
+                backgroundRemoved: processed.backgroundRemoved
+            )
+            profiles = storage.loadProfiles()
+            imageCache.removeAll()
+            selectPet(profile.id)
+            statusMessage = "Imported \"\(profile.name)\" from photo!"
+        } catch {
+            errorMessage = error.localizedDescription
+            statusMessage = nil
+        }
+    }
+
+    func importSpriteSheet(data: Data, name: String, layout: SpriteSheetLayout = .grid4x3) async {
+        isImporting = true
+        errorMessage = nil
+        statusMessage = "Slicing \(layout.posesInOrder.count) poses on-device with Apple Vision..."
         defer { isImporting = false }
 
         do {
             let sliced = try await Task.detached(priority: .userInitiated) {
-                try SpriteSheetSlicer().slice(imageData: data, layout: .grid4x3)
+                try SpriteSheetSlicer().slice(imageData: data, layout: layout)
             }.value
 
             guard !sliced.poses.isEmpty else {
@@ -133,16 +204,43 @@ final class PawkeeStore {
         try? MacPetArchive.exportData(for: profile, storage: storage)
     }
 
-    func syncWidgetSnapshot(status: String, emoji: String) {
+    func exportArchiveURL(for profile: PetProfile) -> URL? {
+        guard let data = exportArchiveData(for: profile) else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
+        let safeName = profile.name
+            .components(separatedBy: allowed.inverted)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = (safeName.isEmpty ? "PawkeePet" : safeName) + ".pawkee"
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PawkeeExports", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(fileName)
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func syncWidgetSnapshot(status: String, emoji: String, reloadWidgets: Bool = false) {
         let p = selectedProfile
         let snapshot = PawkeeWidgetSnapshot(
             petName: p.name,
             statusText: status,
             emoji: emoji,
-            idlePoseFileName: p.fileName(for: .idle),
+            idlePoseFileName: p.fileName(for: .idle) ?? p.imageFileName,
             updatedAt: Date()
         )
         PawkeeWidgetSnapshot.save(snapshot)
+        if reloadWidgets {
+            reloadWidgetTimelines()
+        }
+    }
+
+    func reloadWidgetTimelines() {
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif

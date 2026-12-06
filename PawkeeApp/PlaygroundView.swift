@@ -10,6 +10,8 @@ enum RoomTheme: String, CaseIterable, Identifiable {
     case midnight = "Midnight"
     case sunnyPark = "Sunny Park"
 
+    private static let defaultsKey = "pawkee.roomTheme.v1"
+
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -17,6 +19,18 @@ enum RoomTheme: String, CaseIterable, Identifiable {
         case .midnight: return "moon.stars.fill"
         case .sunnyPark: return "sun.max.fill"
         }
+    }
+
+    static func loadSaved() -> RoomTheme {
+        guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
+              let saved = RoomTheme(rawValue: raw) else {
+            return .cozyLoft
+        }
+        return saved
+    }
+
+    func save() {
+        UserDefaults.standard.set(rawValue, forKey: Self.defaultsKey)
     }
 }
 
@@ -441,7 +455,7 @@ final class PlaygroundSimulation {
 struct PlaygroundView: View {
     @Environment(PawkeeStore.self) private var store
     @State private var sim = PlaygroundSimulation()
-    @State private var theme: RoomTheme = .cozyLoft
+    @State private var theme: RoomTheme = RoomTheme.loadSaved()
     @State private var wallpaperItem: PhotosPickerItem?
     @State private var customWallpaper: Image?
 
@@ -499,15 +513,24 @@ struct PlaygroundView: View {
                             sim.applySettings(store.settings)
                             sim.updateBounds(geo.size)
                             sim.liveActivityEnabled = LiveActivityManager.shared.isActive
+                            loadSavedWallpaperIfNeeded()
+                            consumePendingToyIfNeeded(for: geo.size)
                         }
                         .onChange(of: geo.size) { _, newSize in
                             sim.updateBounds(newSize)
+                            consumePendingToyIfNeeded(for: newSize)
                         }
                         .onChange(of: store.settings) { _, newSettings in
                             sim.applySettings(newSettings)
                         }
                         .onChange(of: store.selectedProfile.id) { _, _ in
                             sim.refreshLiveActivityIfNeeded(for: store.selectedProfile, store: store)
+                        }
+                        .onChange(of: store.pendingToySpawn) { _, _ in
+                            consumePendingToyIfNeeded(for: geo.size)
+                        }
+                        .onChange(of: theme) { _, newTheme in
+                            newTheme.save()
                         }
                     }
 
@@ -540,19 +563,58 @@ struct PlaygroundView: View {
             guard let item else { return }
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self) {
-                    #if os(iOS)
-                    if let uiImg = UIImage(data: data) {
-                        customWallpaper = Image(uiImage: uiImg)
-                    }
-                    #elseif os(macOS)
-                    if let nsImg = NSImage(data: data) {
-                        customWallpaper = Image(nsImage: nsImg)
-                    }
-                    #endif
+                    applyAndPersistWallpaper(data: data)
                 }
                 wallpaperItem = nil
             }
         }
+    }
+
+    private func consumePendingToyIfNeeded(for size: CGSize) {
+        guard size.width > 120, size.height > 180 else { return }
+        guard let toy = store.pendingToySpawn else { return }
+        store.pendingToySpawn = nil
+        sim.spawnToy(toy)
+    }
+
+    private func loadSavedWallpaperIfNeeded() {
+        guard customWallpaper == nil else { return }
+        guard let data = try? Data(contentsOf: store.wallpaperURL) else { return }
+        #if os(iOS)
+        if let uiImg = UIImage(data: data) {
+            customWallpaper = Image(uiImage: uiImg)
+        }
+        #elseif os(macOS)
+        if let nsImg = NSImage(data: data) {
+            customWallpaper = Image(nsImage: nsImg)
+        }
+        #endif
+    }
+
+    private func applyAndPersistWallpaper(data: Data) {
+        #if os(iOS)
+        guard let uiImg = UIImage(data: data) else { return }
+        customWallpaper = Image(uiImage: uiImg)
+        let pngData = uiImg.pngData() ?? data
+        #elseif os(macOS)
+        guard let nsImg = NSImage(data: data) else { return }
+        customWallpaper = Image(nsImage: nsImg)
+        let pngData: Data
+        if let tiff = nsImg.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let encoded = rep.representation(using: .png, properties: [:]) {
+            pngData = encoded
+        } else {
+            pngData = data
+        }
+        #endif
+        try? store.storage.ensureDirectoriesExist()
+        try? pngData.write(to: store.wallpaperURL, options: .atomic)
+    }
+
+    private func resetWallpaper() {
+        customWallpaper = nil
+        try? FileManager.default.removeItem(at: store.wallpaperURL)
     }
 
     private var topHudBar: some View {
@@ -575,7 +637,7 @@ struct PlaygroundView: View {
 
             // Cycle Room Theme
             Button {
-                customWallpaper = nil
+                resetWallpaper()
                 let all = RoomTheme.allCases
                 if let idx = all.firstIndex(of: theme) {
                     theme = all[(idx + 1) % all.count]
@@ -599,6 +661,21 @@ struct PlaygroundView: View {
             }
             .buttonStyle(.plain)
             .tint(.primary)
+
+            if customWallpaper != nil {
+                Button {
+                    resetWallpaper()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset Wallpaper")
+                .help("Reset Wallpaper")
+            }
         }
     }
 
@@ -915,15 +992,21 @@ struct PlaygroundView: View {
         case .happy: pose = .happy
         case .falling, .dragged: pose = .jump
         case .walking, .chasingCursor, .climbing:
-            if engine.state == .chasingCursor && engine.speedRatio > 1.2 {
-                pose = Int(engine.gaitPhase * 2) % 2 == 0 ? .run1 : .run2
-            } else {
-                let walkPoses: [PetPose] = [.walk1, .walk2, .walk3, .walk4]
-                let idx = Int(engine.gaitPhase.truncatingRemainder(dividingBy: 1.0) * 4.0) % 4
+            let runPoses = PetPose.runCyclePoses.filter { profile.fileName(for: $0) != nil }
+            let walkPoses = PetPose.walkCyclePoses.filter { profile.fileName(for: $0) != nil }
+            if engine.state == .chasingCursor && engine.speedRatio > 1.2 && !runPoses.isEmpty {
+                let idx = Int(engine.gaitPhase * Double(runPoses.count)) % runPoses.count
+                pose = runPoses[max(0, idx)]
+            } else if !walkPoses.isEmpty {
+                let frac = engine.gaitPhase.truncatingRemainder(dividingBy: 1.0)
+                let idx = Int(frac * Double(walkPoses.count)) % walkPoses.count
                 pose = walkPoses[max(0, idx)]
+            } else {
+                pose = .idle
             }
         default:
-            pose = .idle
+            let cycle = engine.animationPhase.truncatingRemainder(dividingBy: 5.0)
+            pose = (cycle >= 3.2 && cycle < 4.6) ? .idle2 : .idle
         }
         return store.cgImage(for: profile, pose: pose) ?? store.cgImage(for: profile, pose: .idle)
     }

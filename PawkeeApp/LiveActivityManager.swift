@@ -11,12 +11,14 @@ final class LiveActivityManager {
     static let shared = LiveActivityManager()
     private var currentActivityID: String?
     private var currentPetID: String?
+    private var currentPetName: String?
     private var operationToken: UInt64 = 0
 
     init() {
         if let existing = Activity<PawkeeActivityAttributes>.activities.first {
             currentActivityID = existing.id
             currentPetID = existing.attributes.petId
+            currentPetName = existing.attributes.petName
         }
     }
 
@@ -24,15 +26,18 @@ final class LiveActivityManager {
         if let id = currentActivityID,
            let match = Activity<PawkeeActivityAttributes>.activities.first(where: { $0.id == id }) {
             currentPetID = match.attributes.petId
+            currentPetName = match.attributes.petName
             return true
         }
         if let existing = Activity<PawkeeActivityAttributes>.activities.first {
             currentActivityID = existing.id
             currentPetID = existing.attributes.petId
+            currentPetName = existing.attributes.petName
             return true
         }
         currentActivityID = nil
         currentPetID = nil
+        currentPetName = nil
         return false
     }
 
@@ -45,6 +50,7 @@ final class LiveActivityManager {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             currentActivityID = nil
             currentPetID = nil
+            currentPetName = nil
             return "Enable Live Activities in iOS Settings → Pawkee"
         }
 
@@ -52,6 +58,7 @@ final class LiveActivityManager {
         let staleActivities = Activity<PawkeeActivityAttributes>.activities
         currentActivityID = nil
         currentPetID = nil
+        currentPetName = nil
         for activity in staleActivities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
@@ -80,16 +87,20 @@ final class LiveActivityManager {
             )
             currentActivityID = created.id
             currentPetID = profile.id.uuidString
+            currentPetName = profile.name
             return nil
         } catch {
             currentActivityID = nil
             currentPetID = nil
+            currentPetName = nil
             return "Live Activity failed: \(error.localizedDescription)"
         }
     }
 
     func refreshIfActive(profile: PetProfile, store: PawkeeStore) async {
-        guard isActive, currentPetID != profile.id.uuidString else { return }
+        guard isActive,
+              currentPetID != profile.id.uuidString || currentPetName != profile.name
+        else { return }
         _ = await start(profile: profile, store: store)
     }
 
@@ -113,6 +124,7 @@ final class LiveActivityManager {
         operationToken &+= 1
         currentActivityID = nil
         currentPetID = nil
+        currentPetName = nil
         // Capture current activities before awaiting so we never end a newer activity started later
         let activitiesToEnd = Activity<PawkeeActivityAttributes>.activities
         for activity in activitiesToEnd {
