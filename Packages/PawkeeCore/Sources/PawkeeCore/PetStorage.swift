@@ -23,6 +23,7 @@ public final class PetStorage: Sendable {
     public let imagesDirectory: URL
     public let profilesURL: URL
     public let settingsURL: URL
+    public let careStatesURL: URL
 
     public init(baseDirectory: URL? = nil) {
         let root: URL
@@ -43,6 +44,7 @@ public final class PetStorage: Sendable {
         self.imagesDirectory = root.appendingPathComponent("images", isDirectory: true)
         self.profilesURL = root.appendingPathComponent("profiles.json")
         self.settingsURL = root.appendingPathComponent("settings.json")
+        self.careStatesURL = root.appendingPathComponent("care_states.json")
     }
 
     public func ensureDirectoriesExist() throws {
@@ -96,6 +98,36 @@ public final class PetStorage: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(sanitized)
         try data.write(to: settingsURL, options: .atomic)
+    }
+
+    public func loadCareState(for petID: UUID) -> PetCareState {
+        let all = loadAllCareStates()
+        if var existing = all[petID.uuidString] {
+            existing.sanitize()
+            return existing
+        }
+        return PetCareState()
+    }
+
+    public func saveCareState(_ state: PetCareState, for petID: UUID) throws {
+        try ensureDirectoriesExist()
+        var sanitized = state
+        sanitized.sanitize()
+        var all = loadAllCareStates()
+        all[petID.uuidString] = sanitized
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(all)
+        try data.write(to: careStatesURL, options: .atomic)
+    }
+
+    private func loadAllCareStates() -> [String: PetCareState] {
+        guard let data = try? Data(contentsOf: careStatesURL),
+              let decoded = try? JSONDecoder().decode([String: PetCareState].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
     }
 
     /// Saves a new custom pet profile and its PNG image bytes.
@@ -188,5 +220,13 @@ public final class PetStorage: Sendable {
             }
         }
         try saveProfiles(profiles)
+        var allCare = loadAllCareStates()
+        if allCare.removeValue(forKey: id.uuidString) != nil {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(allCare) {
+                try? data.write(to: careStatesURL, options: .atomic)
+            }
+        }
     }
 }

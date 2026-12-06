@@ -50,55 +50,117 @@ struct PawkeeHomeWidgetView: View {
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        ZStack {
-            // Edge-to-edge layout — background is supplied via containerBackground so there is ZERO black border!
-            if family == .systemMedium {
-                HStack(spacing: 14) {
-                    petAvatar(size: 92)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Text(entry.snapshot.emoji)
-                            Text(entry.snapshot.petName)
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                        }
-                        Text(entry.snapshot.statusText)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.84))
-                        Text("Tap to play with your pet")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.58))
+        widgetContent
+            .widgetURL(URL(string: "pawkee://play?toy=ball"))
+            .containerBackground(for: .widget) {
+                if isAccessoryFamily {
+                    Color.clear
+                } else {
+                    ZStack(alignment: .bottom) {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.16, green: 0.13, blue: 0.24),
+                                Color(red: 0.28, green: 0.19, blue: 0.30)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Rectangle()
+                            .fill(Color(red: 0.48, green: 0.31, blue: 0.19).opacity(0.80))
+                            .frame(height: 18)
                     }
-                    Spacer()
                 }
-                .padding(.horizontal, 12)
-            } else {
-                VStack(spacing: 4) {
-                    petAvatar(size: 76)
+            }
+    }
+
+    private var isAccessoryFamily: Bool {
+        #if os(iOS)
+        return family == .accessoryCircular || family == .accessoryRectangular || family == .accessoryInline
+        #else
+        return false
+        #endif
+    }
+
+    @ViewBuilder
+    private var widgetContent: some View {
+        #if os(iOS)
+        switch family {
+        case .accessoryCircular:
+            ZStack {
+                AccessoryWidgetBackground()
+                VStack(spacing: 1) {
+                    petAvatar(size: 32)
                     Text(entry.snapshot.petName)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                    Text(entry.snapshot.statusText)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.80))
+                        .font(.system(size: 8, weight: .bold))
                         .lineLimit(1)
                 }
             }
-        }
-        .containerBackground(for: .widget) {
-            ZStack(alignment: .bottom) {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.16, green: 0.13, blue: 0.24),
-                        Color(red: 0.28, green: 0.19, blue: 0.30)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                Rectangle()
-                    .fill(Color(red: 0.48, green: 0.31, blue: 0.19).opacity(0.80))
-                    .frame(height: 18)
+        case .accessoryRectangular:
+            HStack(spacing: 8) {
+                petAvatar(size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(entry.snapshot.emoji)
+                            .font(.caption)
+                        Text(entry.snapshot.petName)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
+                    Text(entry.snapshot.statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
             }
+        case .accessoryInline:
+            Text("\(entry.snapshot.emoji) \(entry.snapshot.petName) · \(entry.snapshot.statusText)")
+        case .systemMedium:
+            mediumSystemView
+        default:
+            smallSystemView
+        }
+        #else
+        if family == .systemMedium {
+            mediumSystemView
+        } else {
+            smallSystemView
+        }
+        #endif
+    }
+
+    private var mediumSystemView: some View {
+        HStack(spacing: 14) {
+            petAvatar(size: 92)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(entry.snapshot.emoji)
+                    Text(entry.snapshot.petName)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                }
+                Text(entry.snapshot.statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.84))
+                Text("Tap to throw a ball")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.58))
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private var smallSystemView: some View {
+        VStack(spacing: 4) {
+            petAvatar(size: 76)
+            Text(entry.snapshot.petName)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+            Text(entry.snapshot.statusText)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.80))
+                .lineLimit(1)
         }
     }
 
@@ -142,8 +204,12 @@ struct PawkeeHomeWidget: Widget {
             PawkeeHomeWidgetView(entry: entry)
         }
         .configurationDisplayName("Pawkee Companion")
-        .description("Keep your pet right on your Home Screen.")
+        .description("Keep your pet right on your Home Screen, Lock Screen, and StandBy.")
+        #if os(iOS)
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+        #else
         .supportedFamilies([.systemSmall, .systemMedium])
+        #endif
     }
 }
 
@@ -170,6 +236,7 @@ struct PawkeeLiveActivityWidget: Widget {
                     .foregroundStyle(.white)
             }
             .padding(14)
+            .widgetURL(URL(string: "pawkee://play?toy=ball"))
             .activityBackgroundTint(Color(red: 0.14, green: 0.13, blue: 0.24))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -206,6 +273,7 @@ struct PawkeeLiveActivityWidget: Widget {
             } minimal: {
                 petThumb(context.attributes.thumbnailPNG, fallback: context.state.emoji, size: 20)
             }
+            .widgetURL(URL(string: "pawkee://play?toy=ball"))
         }
     }
 

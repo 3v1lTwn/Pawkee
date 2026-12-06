@@ -37,6 +37,8 @@ public struct PetSettings: Codable, Equatable, Sendable {
     public var autonomousLivingMode: Bool?
     /// Trigger subtle MacBook trackpad haptics on petting, clicking, and landing.
     public var enableHaptics: Bool?
+    /// Play subtle offline procedural sound effects (hop, bounce, crunch, pop, purr chime).
+    public var soundEffectsEnabled: Bool?
 
     public static let minPetSize: Double = 64
     public static let maxPetSize: Double = 280
@@ -54,7 +56,8 @@ public struct PetSettings: Codable, Equatable, Sendable {
         isVisible: Bool = true,
         perchOnWindows: Bool = true,
         autonomousLivingMode: Bool = true,
-        enableHaptics: Bool = true
+        enableHaptics: Bool = true,
+        soundEffectsEnabled: Bool = true
     ) {
         self.selectedPetID = selectedPetID
         self.activePetIDs = activePetIDs ?? [selectedPetID]
@@ -67,6 +70,7 @@ public struct PetSettings: Codable, Equatable, Sendable {
         self.perchOnWindows = perchOnWindows
         self.autonomousLivingMode = autonomousLivingMode
         self.enableHaptics = enableHaptics
+        self.soundEffectsEnabled = soundEffectsEnabled
     }
 
     /// Resolved list of active pet IDs on desktop (always at least 1).
@@ -92,6 +96,11 @@ public struct PetSettings: Codable, Equatable, Sendable {
         set { enableHaptics = newValue }
     }
 
+    public var isSoundEffectsEnabled: Bool {
+        get { soundEffectsEnabled ?? true }
+        set { soundEffectsEnabled = newValue }
+    }
+
     public mutating func sanitize() {
         petSize = Self.clamp(petSize, min: Self.minPetSize, max: Self.maxPetSize)
         movementSpeed = Self.clamp(movementSpeed, min: Self.minSpeed, max: Self.maxSpeed)
@@ -106,6 +115,9 @@ public struct PetSettings: Codable, Equatable, Sendable {
         }
         if enableHaptics == nil {
             enableHaptics = true
+        }
+        if soundEffectsEnabled == nil {
+            soundEffectsEnabled = true
         }
     }
 

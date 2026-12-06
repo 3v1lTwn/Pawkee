@@ -14,6 +14,7 @@
 		A10000050000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* SettingsView.swift */; };
 		A10000060000000000000001 /* MochiRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000060000000000000001 /* MochiRenderer.swift */; };
 		A10000070000000000000001 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* LiveActivityManager.swift */; };
+		A10000130000000000000001 /* SoundAndHapticsEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000120000000000000001 /* SoundAndHapticsEngine.swift */; };
 		A10000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* Assets.xcassets */; };
 		A10000090000000000000001 /* PawkeeCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000001 /* PawkeeCore */; };
 		A10000100000000000000001 /* PawkeeWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000100000000000000001 /* PawkeeWidget.swift */; };
@@ -53,6 +54,7 @@
 		F10000050000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		F10000060000000000000001 /* MochiRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MochiRenderer.swift; sourceTree = "<group>"; };
 		F10000070000000000000001 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
+		F10000120000000000000001 /* SoundAndHapticsEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundAndHapticsEngine.swift; sourceTree = "<group>"; };
 		F10000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F10000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F10000100000000000000001 /* PawkeeWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawkeeWidget.swift; sourceTree = "<group>"; };
@@ -100,6 +102,7 @@
 				F10000050000000000000001 /* SettingsView.swift */,
 				F10000060000000000000001 /* MochiRenderer.swift */,
 				F10000070000000000000001 /* LiveActivityManager.swift */,
+				F10000120000000000000001 /* SoundAndHapticsEngine.swift */,
 				F10000080000000000000001 /* Assets.xcassets */,
 				F10000090000000000000001 /* Info.plist */,
 			);
@@ -223,6 +226,7 @@
 				A10000050000000000000001 /* SettingsView.swift in Sources */,
 				A10000060000000000000001 /* MochiRenderer.swift in Sources */,
 				A10000070000000000000001 /* LiveActivityManager.swift in Sources */,
+				A10000130000000000000001 /* SoundAndHapticsEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

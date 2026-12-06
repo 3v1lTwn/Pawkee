@@ -21,6 +21,7 @@ final class PawkeeStore {
 
     var profiles: [PetProfile] = []
     var settings: PetSettings = PetSettings()
+    var careState: PetCareState = PetCareState()
     var selectedTab: PawkeeTab = .playground
     var pendingToySpawn: PetToyKind?
     var isImporting = false
@@ -42,7 +43,12 @@ final class PawkeeStore {
             settings.selectedPetID = PetProfile.builtInDefaultID
             saveSettings()
         }
-        syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
+        SoundAndHapticsEngine.shared.applySettings(
+            soundEnabled: settings.isSoundEffectsEnabled,
+            hapticsEnabled: settings.isHapticsEnabled
+        )
+        loadCareStateForSelectedPet()
+        syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
     }
 
     var selectedProfile: PetProfile {
@@ -52,13 +58,72 @@ final class PawkeeStore {
     func saveSettings() {
         try? storage.saveSettings(settings)
         settings = storage.loadSettings()
+        SoundAndHapticsEngine.shared.applySettings(
+            soundEnabled: settings.isSoundEffectsEnabled,
+            hapticsEnabled: settings.isHapticsEnabled
+        )
+    }
+
+    func loadCareStateForSelectedPet() {
+        var loaded = storage.loadCareState(for: settings.selectedPetID)
+        let now = Date()
+        loaded.applyTimeDecay(since: loaded.effectiveDecayAnchor, now: now)
+        careState = loaded
+        try? storage.saveCareState(careState, for: settings.selectedPetID)
+    }
+
+    func refreshCareStateForElapsedTime(now: Date = Date()) {
+        careState.applyTimeDecay(since: careState.effectiveDecayAnchor, now: now)
+        saveCareState()
+    }
+
+    func saveCareState() {
+        try? storage.saveCareState(careState, for: settings.selectedPetID)
+    }
+
+    func recordPetted() {
+        careState.recordPetted()
+        saveCareState()
+    }
+
+    func recordTreatEaten() {
+        careState.recordTreatEaten()
+        saveCareState()
+    }
+
+    func recordBallCaught() {
+        careState.recordBallCaught()
+        saveCareState()
+    }
+
+    func recordBubblePopped() {
+        careState.recordBubblePopped()
+        saveCareState()
+    }
+
+    func recordLaserPounced() {
+        careState.recordLaserPounced()
+        saveCareState()
+    }
+
+    func recordNap(seconds: TimeInterval) {
+        careState.recordNap(seconds: seconds)
+        saveCareState()
+    }
+
+    @discardableResult
+    func equipAccessory(_ accessory: PetAccessory) -> Bool {
+        guard careState.equipAccessory(accessory) else { return false }
+        saveCareState()
+        return true
     }
 
     func selectPet(_ id: UUID) {
         guard profiles.contains(where: { $0.id == id }) else { return }
         settings.selectedPetID = id
         saveSettings()
-        syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
+        loadCareStateForSelectedPet()
+        syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
         let profile = selectedProfile
         Task { @MainActor in
             await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
@@ -74,7 +139,7 @@ final class PawkeeStore {
             try storage.saveProfiles(profiles)
             profiles = storage.loadProfiles()
             if settings.selectedPetID == id {
-                syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
+                syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
                 let profile = selectedProfile
                 Task { @MainActor in
                     await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
@@ -92,9 +157,10 @@ final class PawkeeStore {
             if settings.selectedPetID == id {
                 settings.selectedPetID = PetProfile.builtInDefaultID
                 saveSettings()
+                loadCareStateForSelectedPet()
             }
             imageCache.removeAll()
-            syncWidgetSnapshot(status: "Ready to play", emoji: "🐾", reloadWidgets: true)
+            syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
             let profile = selectedProfile
             Task { @MainActor in
                 await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)

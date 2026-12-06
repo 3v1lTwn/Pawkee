@@ -135,7 +135,9 @@ struct RootTabView: View {
                 .tag(PawkeeTab.settings)
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background {
+            if newPhase == .active {
+                store.refreshCareStateForElapsedTime()
+            } else if newPhase == .background {
                 store.reloadWidgetTimelines()
             }
         }

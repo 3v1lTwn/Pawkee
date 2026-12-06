@@ -46,6 +46,10 @@ struct SettingsView: View {
                         set: { store.settings.perchOnWindows = $0 }
                     ))
                     Toggle("Show Hearts & Sleep Particles", isOn: $bindableStore.settings.showParticles)
+                    Toggle("Sound Effects", isOn: Binding(
+                        get: { store.settings.isSoundEffectsEnabled },
+                        set: { store.settings.soundEffectsEnabled = $0 }
+                    ))
                     Toggle("Haptic Feedback", isOn: Binding(
                         get: { store.settings.isHapticsEnabled },
                         set: { store.settings.enableHaptics = $0 }
