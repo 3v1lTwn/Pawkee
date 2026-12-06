@@ -304,15 +304,9 @@ struct PlaygroundView: View {
     @State private var theme: RoomTheme = .cozyLoft
     @State private var wallpaperItem: PhotosPickerItem?
     @State private var customWallpaper: Image?
-    @StateObject private var pipManager = FloatingPiPManager.shared
 
     var body: some View {
         ZStack {
-            // Live PiP host layer placed cleanly behind the Playground so iOS allows automatic Home Screen floating!
-            PiPHostView()
-                .frame(width: 240, height: 110)
-                .allowsHitTesting(false)
-
             // Optional user wallpaper behind the interactive canvas
             if let customWallpaper {
                 customWallpaper
@@ -367,14 +361,12 @@ struct PlaygroundView: View {
                         .onAppear {
                             sim.applySettings(store.settings)
                             sim.updateBounds(geo.size)
-                            pipManager.prepare(profile: store.selectedProfile, store: store)
                         }
                         .onChange(of: geo.size) { _, newSize in
                             sim.updateBounds(newSize)
                         }
                         .onChange(of: store.settings) { _, newSettings in
                             sim.applySettings(newSettings)
-                            pipManager.updatePet(profile: store.selectedProfile, store: store)
                         }
                     }
 
@@ -450,21 +442,6 @@ struct PlaygroundView: View {
                     .frame(width: 34, height: 34)
                     .background(.ultraThinMaterial, in: Circle())
             }
-
-            #if os(iOS)
-            // Float Pet on Home Screen & Other Apps via Picture-in-Picture!
-            Button {
-                pipManager.toggle(profile: store.selectedProfile, store: store)
-            } label: {
-                Image(systemName: pipManager.isFloating ? "pip.exit" : "pip.enter")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(pipManager.isFloating ? .white : .primary)
-                    .frame(width: 34, height: 34)
-                    .background(pipManager.isFloating ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Float over Home Screen")
-            #endif
         }
     }
 
