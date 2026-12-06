@@ -47,6 +47,10 @@ final class PawkeeStore {
         settings.selectedPetID = id
         saveSettings()
         syncWidgetSnapshot(status: "Ready to play", emoji: "🐾")
+        let profile = selectedProfile
+        Task { @MainActor in
+            await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
+        }
     }
 
     func deletePet(_ id: UUID) {
@@ -59,6 +63,10 @@ final class PawkeeStore {
             }
             imageCache.removeAll()
             syncWidgetSnapshot(status: "Ready to play", emoji: "🐾")
+            let profile = selectedProfile
+            Task { @MainActor in
+                await LiveActivityManager.shared.refreshIfActive(profile: profile, store: self)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

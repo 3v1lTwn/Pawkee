@@ -28,16 +28,23 @@ final class PlaygroundSimulation {
     var particles: [FloatingParticle] = []
     var isPaused = false
     var liveActivityEnabled = false
+    var liveActivityNotice: String?
     var statusLabel = "Exploring"
     var statusEmoji = "🐾"
 
     private var petting = PettingDetector()
     private var lastTick: Date?
     private var lastTouchTime: TimeInterval = 0
+    private var dragStartLocation: CGPoint?
+    private var maxDragDistance: CGFloat = 0
+    private var pendingPetDrag = false
+    private var pendingToyDrag = false
     private var isDraggingPet = false
     private var isDraggingToy = false
     private var dragOffset: CGPoint = .zero
-    private var lastSyncedState: PetState = .idle
+    private var touchTarget: CGPoint?
+    private var hapticsEnabled = true
+    private var lastSyncedStatusKey = ""
 
     struct FloatingParticle: Identifiable {
         let id = UUID()
@@ -57,6 +64,8 @@ final class PlaygroundSimulation {
         )
         self.engine.perchOnWindows = settings.isPerchOnWindowsEnabled
         self.engine.autonomousLiving = settings.isAutonomousLivingEnabled
+        self.hapticsEnabled = settings.isHapticsEnabled
+        self.liveActivityEnabled = LiveActivityManager.shared.isActive
     }
 
     func applySettings(_ settings: PetSettings) {
@@ -65,6 +74,10 @@ final class PlaygroundSimulation {
         engine.behaviorMode = settings.behaviorMode
         engine.perchOnWindows = settings.isPerchOnWindowsEnabled
         engine.autonomousLiving = settings.isAutonomousLivingEnabled
+        hapticsEnabled = settings.isHapticsEnabled
+        if settings.behaviorMode != .followMouse {
+            touchTarget = nil
+        }
     }
 
     func updateBounds(_ size: CGSize) {
@@ -83,6 +96,13 @@ final class PlaygroundSimulation {
     }
 
     func spawnToy(_ kind: PetToyKind) {
+        if isPaused {
+            isPaused = false
+            lastTick = nil
+        }
+        if engine.state == .sleeping {
+            engine.wakeUp()
+        }
         let w = engine.screenBounds.width
         let h = engine.screenBounds.height
         let startX = max(40, min(w - 60, w * 0.5 + CGFloat.random(in: -90...90)))
@@ -101,21 +121,83 @@ final class PlaygroundSimulation {
     }
 
     func toggleSleep() {
+        if isPaused {
+            isPaused = false
+            lastTick = nil
+        }
         engine.toggleSleep()
+        haptic(.soft)
+    }
+
+    func togglePause() {
+        isPaused.toggle()
+        if isPaused {
+            cancelPendingGestures()
+            statusLabel = "Paused"
+            statusEmoji = "⏸️"
+            lastSyncedStatusKey = "paused"
+        } else {
+            lastTick = nil
+            lastSyncedStatusKey = ""
+        }
         haptic(.soft)
     }
 
     func toggleLiveActivity(for profile: PetProfile, store: PawkeeStore) {
         #if os(iOS)
-        if LiveActivityManager.shared.isActive {
-            LiveActivityManager.shared.stop()
-            liveActivityEnabled = false
-        } else {
-            LiveActivityManager.shared.start(profile: profile, store: store)
-            liveActivityEnabled = true
-        }
         haptic(.medium)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if LiveActivityManager.shared.isActive {
+                await LiveActivityManager.shared.stop()
+                self.liveActivityEnabled = LiveActivityManager.shared.isActive
+                self.liveActivityNotice = nil
+            } else {
+                let error = await LiveActivityManager.shared.start(profile: profile, store: store)
+                self.liveActivityEnabled = LiveActivityManager.shared.isActive
+                if let error {
+                    self.showLiveActivityNotice(error)
+                } else {
+                    self.liveActivityNotice = nil
+                }
+            }
+        }
         #endif
+    }
+
+    func refreshLiveActivityIfNeeded(for profile: PetProfile, store: PawkeeStore) {
+        #if os(iOS)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await LiveActivityManager.shared.refreshIfActive(profile: profile, store: store)
+            self.liveActivityEnabled = LiveActivityManager.shared.isActive
+        }
+        #endif
+    }
+
+    private func showLiveActivityNotice(_ message: String) {
+        liveActivityNotice = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if self?.liveActivityNotice == message {
+                self?.liveActivityNotice = nil
+            }
+        }
+    }
+
+    private func cancelPendingGestures() {
+        dragStartLocation = nil
+        maxDragDistance = 0
+        pendingPetDrag = false
+        pendingToyDrag = false
+        if isDraggingToy {
+            isDraggingToy = false
+            activeToy?.endDrag()
+        }
+        if isDraggingPet {
+            isDraggingPet = false
+            engine.endDrag()
+        }
     }
 
     func step(at date: Date, settings: PetSettings, store: PawkeeStore) {
@@ -137,9 +219,10 @@ final class PlaygroundSimulation {
         }
 
         let toyCenter = (activeToy?.isActive == true) ? activeToy?.center : nil
+        let cursor = (settings.behaviorMode == .followMouse) ? touchTarget : nil
         let events = engine.step(
             dt: dt,
-            cursorLocation: nil,
+            cursorLocation: cursor,
             toyLocation: toyCenter,
             toyKind: activeToy?.kind ?? .ball
         )
@@ -162,9 +245,11 @@ final class PlaygroundSimulation {
             return q.age < q.maxAge ? q : nil
         }
 
-        if engine.state != lastSyncedState {
-            lastSyncedState = engine.state
-            let (mood, status, emoji) = statusTuple(for: engine.state)
+        let activeToyKind = (activeToy?.isActive == true) ? activeToy?.kind : nil
+        let statusKey = "\(engine.state.rawValue)|\(activeToyKind?.rawValue ?? "none")"
+        if statusKey != lastSyncedStatusKey {
+            lastSyncedStatusKey = statusKey
+            let (mood, status, emoji) = statusTuple(for: engine.state, toyKind: activeToyKind)
             statusLabel = status
             statusEmoji = emoji
             store.syncWidgetSnapshot(status: status, emoji: emoji)
@@ -180,31 +265,54 @@ final class PlaygroundSimulation {
     }
 
     func handleDragChanged(location: CGPoint, viewHeight: CGFloat, settings: PetSettings) {
+        guard !isPaused else { return }
         let phys = CGPoint(x: location.x, y: viewHeight - location.y)
         let now = Date().timeIntervalSinceReferenceDate
 
-        if !isDraggingToy && !isDraggingPet {
-            if var toy = activeToy, toy.isActive {
+        if dragStartLocation == nil {
+            dragStartLocation = location
+            maxDragDistance = 0
+            lastTouchTime = now
+            if let toy = activeToy, toy.isActive {
                 let d = toy.size + 28
                 let r = CGRect(x: toy.position.x - 14, y: toy.position.y - 14, width: d, height: d)
                 if r.contains(phys) {
-                    isDraggingToy = true
-                    lastTouchTime = now
-                    toy.beginDrag()
-                    activeToy = toy
-                    haptic(.light)
+                    pendingToyDrag = true
                     return
                 }
             }
             let petRect = CGRect(x: engine.position.x, y: engine.position.y, width: engine.petSize, height: engine.petSize)
             if petRect.contains(phys) {
-                isDraggingPet = true
+                pendingPetDrag = true
                 dragOffset = CGPoint(x: phys.x - engine.position.x, y: phys.y - engine.position.y)
-                lastTouchTime = now
-                engine.beginDrag()
-                haptic(.medium)
                 return
             }
+            if settings.behaviorMode == .followMouse {
+                touchTarget = phys
+            }
+            return
+        }
+
+        let moveDist = hypot(location.x - (dragStartLocation?.x ?? location.x), location.y - (dragStartLocation?.y ?? location.y))
+        maxDragDistance = max(maxDragDistance, moveDist)
+
+        // Only escalate a touch on the pet/toy into an actual drag once the finger moves >= 10pt
+        // so quick taps never knock the pet off shelves or trigger duplicate clicks!
+        if pendingToyDrag && !isDraggingToy && moveDist >= 10 {
+            pendingToyDrag = false
+            if var toy = activeToy, toy.isActive {
+                isDraggingToy = true
+                lastTouchTime = now
+                toy.beginDrag()
+                activeToy = toy
+                haptic(.light)
+            }
+        } else if pendingPetDrag && !isDraggingPet && moveDist >= 10 {
+            pendingPetDrag = false
+            isDraggingPet = true
+            lastTouchTime = now
+            engine.beginDrag()
+            haptic(.medium)
         }
 
         let dt = max(0.004, now - lastTouchTime)
@@ -216,7 +324,10 @@ final class PlaygroundSimulation {
             activeToy = toy
         } else if isDraggingPet {
             engine.updateDrag(to: CGPoint(x: phys.x - dragOffset.x, y: phys.y - dragOffset.y), dt: dt)
-        } else {
+        } else if !pendingPetDrag && !pendingToyDrag {
+            if settings.behaviorMode == .followMouse {
+                touchTarget = phys
+            }
             let petRect = CGRect(x: engine.position.x, y: engine.position.y, width: engine.petSize, height: engine.petSize)
             if petRect.contains(phys), petting.recordHover(at: phys, timestamp: now) {
                 let ev = engine.handlePetted()
@@ -226,7 +337,22 @@ final class PlaygroundSimulation {
         }
     }
 
-    func handleDragEnded(settings: PetSettings) {
+    func handleDragEnded(location: CGPoint, viewHeight: CGFloat, settings: PetSettings) {
+        guard !isPaused else {
+            dragStartLocation = nil
+            maxDragDistance = 0
+            pendingPetDrag = false
+            pendingToyDrag = false
+            return
+        }
+        let endDist = dragStartLocation.map { hypot(location.x - $0.x, location.y - $0.y) } ?? 0
+        let totalTravel = max(maxDragDistance, endDist)
+        let wasTap = !isDraggingToy && !isDraggingPet && totalTravel < 10
+        dragStartLocation = nil
+        maxDragDistance = 0
+        pendingPetDrag = false
+        pendingToyDrag = false
+
         if isDraggingToy {
             isDraggingToy = false
             activeToy?.endDrag()
@@ -234,23 +360,24 @@ final class PlaygroundSimulation {
         }
         if isDraggingPet {
             isDraggingPet = false
-            let speed = hypot(engine.velocity.dx, engine.velocity.dy)
             engine.endDrag()
-            if speed < 24 && engine.position.y <= 4 {
-                let ev = engine.handleClick()
-                if settings.showParticles { emitParticles(ev) }
-                haptic(.light)
-            }
+            return
+        }
+        if wasTap {
+            handleTap(location: location, viewHeight: viewHeight, settings: settings)
         }
     }
 
     func handleTap(location: CGPoint, viewHeight: CGFloat, settings: PetSettings) {
+        guard !isPaused else { return }
         let phys = CGPoint(x: location.x, y: viewHeight - location.y)
         let petRect = CGRect(x: engine.position.x, y: engine.position.y, width: engine.petSize, height: engine.petSize)
         if petRect.contains(phys) {
             let ev = engine.handleClick()
             if settings.showParticles { emitParticles(ev) }
             haptic(.medium)
+        } else if settings.behaviorMode == .followMouse {
+            touchTarget = phys
         }
     }
 
@@ -272,12 +399,17 @@ final class PlaygroundSimulation {
         }
     }
 
-    private func statusTuple(for state: PetState) -> (String, String, String) {
+    private func statusTuple(for state: PetState, toyKind: PetToyKind?) -> (String, String, String) {
         switch state {
         case .sleeping: return ("Sleepy", "Cozy nap", "💤")
         case .eating: return ("Yummy", "Eating treat", "🦴")
         case .happy: return ("Joyful", "Feeling loved!", "❤️")
-        case .chasingCursor: return ("Playful", "Chasing ball", "🎾")
+        case .chasingCursor:
+            switch toyKind {
+            case .treat: return ("Hungry", "Heading for treat", "🦴")
+            case .ball: return ("Playful", "Chasing ball", "🎾")
+            case nil: return ("Curious", "Following you", "🐾")
+            }
         case .climbing: return ("Curious", "Climbing", "🐾")
         case .walking: return ("Exploring", "Roaming", "🐾")
         default: return ("Chill", "Hanging out", "🐾")
@@ -286,6 +418,7 @@ final class PlaygroundSimulation {
 
     private enum HapticStyle { case light, medium, soft }
     private func haptic(_ style: HapticStyle) {
+        guard hapticsEnabled else { return }
         #if os(iOS)
         let uiStyle: UIImpactFeedbackGenerator.FeedbackStyle
         switch style {
@@ -352,15 +485,13 @@ struct PlaygroundView: View {
                                     sim.handleDragChanged(location: value.location, viewHeight: geo.size.height, settings: store.settings)
                                 }
                                 .onEnded { value in
-                                    if hypot(value.translation.width, value.translation.height) < 8 {
-                                        sim.handleTap(location: value.location, viewHeight: geo.size.height, settings: store.settings)
-                                    }
-                                    sim.handleDragEnded(settings: store.settings)
+                                    sim.handleDragEnded(location: value.location, viewHeight: geo.size.height, settings: store.settings)
                                 }
                         )
                         .onAppear {
                             sim.applySettings(store.settings)
                             sim.updateBounds(geo.size)
+                            sim.liveActivityEnabled = LiveActivityManager.shared.isActive
                         }
                         .onChange(of: geo.size) { _, newSize in
                             sim.updateBounds(newSize)
@@ -368,11 +499,26 @@ struct PlaygroundView: View {
                         .onChange(of: store.settings) { _, newSettings in
                             sim.applySettings(newSettings)
                         }
+                        .onChange(of: store.selectedProfile.id) { _, _ in
+                            sim.refreshLiveActivityIfNeeded(for: store.selectedProfile, store: store)
+                        }
                     }
 
-                    topHudBar
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
+                    VStack(spacing: 8) {
+                        topHudBar
+                        if let notice = sim.liveActivityNotice {
+                            Text(notice)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.72), in: Capsule())
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .animation(.easeInOut(duration: 0.2), value: sim.liveActivityNotice)
                 }
 
                 // Dedicated dock tray below the floor — NEVER obscures the pet, ball, or treats!
@@ -430,6 +576,7 @@ struct PlaygroundView: View {
             } label: {
                 Image(systemName: theme.icon)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .frame(width: 34, height: 34)
                     .background(.ultraThinMaterial, in: Circle())
             }
@@ -439,9 +586,12 @@ struct PlaygroundView: View {
             PhotosPicker(selection: $wallpaperItem, matching: .images) {
                 Image(systemName: "photo.fill")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .frame(width: 34, height: 34)
                     .background(.ultraThinMaterial, in: Circle())
             }
+            .buttonStyle(.plain)
+            .tint(.primary)
         }
     }
 
@@ -465,12 +615,13 @@ struct PlaygroundView: View {
             }
 
             Button {
-                sim.isPaused.toggle()
+                sim.togglePause()
             } label: {
                 Image(systemName: sim.isPaused ? "play.fill" : "pause.fill")
                     .font(.subheadline.weight(.bold))
+                    .foregroundStyle(sim.isPaused ? .white : .primary)
                     .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.14), in: Circle())
+                    .background(sim.isPaused ? Color.orange : Color.white.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)
 
@@ -691,13 +842,27 @@ struct PlaygroundView: View {
         let top = size.height - (eng.position.y + petSize)
 
         if eng.state != .dragged && eng.state != .climbing {
+            // Project contact shadow onto the shelf or floor directly beneath the pet
+            let petCenterX = eng.petCenter.x
+            var supportY = eng.floorY
+            for shelf in eng.perchSurfaces {
+                if petCenterX >= shelf.minX + 6 && petCenterX <= shelf.maxX - 6 && shelf.maxY <= eng.position.y + 4 {
+                    supportY = max(supportY, shelf.maxY)
+                }
+            }
+            let altitude = max(0, eng.position.y - supportY)
+            let shadowScale = max(0.35, 1.0 - altitude / 260.0)
+            let shadowOpacity = max(0.08, 0.32 * (1.0 - altitude / 280.0))
+            let shadowW = petSize * 0.56 * shadowScale
+            let shadowH = max(6, petSize * 0.10 * shadowScale)
+            let shadowY = size.height - supportY - shadowH * 0.65
             let shadowRect = CGRect(
-                x: left + petSize * 0.22,
-                y: top + petSize - 10,
-                width: petSize * 0.56,
-                height: max(10, petSize * 0.10)
+                x: petCenterX - shadowW * 0.5,
+                y: shadowY,
+                width: shadowW,
+                height: shadowH
             )
-            ctx.fill(Path(ellipseIn: shadowRect), with: .color(.black.opacity(0.32)))
+            ctx.fill(Path(ellipseIn: shadowRect), with: .color(.black.opacity(shadowOpacity)))
         }
 
         let t = max(0, min(1, (eng.turnProgress + 1) * 0.5))

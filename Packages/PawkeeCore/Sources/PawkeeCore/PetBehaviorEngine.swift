@@ -308,7 +308,11 @@ public struct PetBehaviorEngine: Sendable {
             climbingTargetY = nil
             climbingLandingX = nil
             pendingClimbSurface = nil
-            position.y = floorY
+            if let perch = activePerchSurface() ?? highestPerchBelow(y: position.y) {
+                position.y = perch.maxY
+            } else {
+                position.y = floorY
+            }
             sleepParticleTimer = 1.5
             squashY = 0.9
         }
@@ -438,7 +442,8 @@ public struct PetBehaviorEngine: Sendable {
     private mutating func stepHappy(dt: Double) {
         let fdt = CGFloat(dt)
         stateTimer += dt
-        let supportY = activePerchSurface()?.maxY ?? floorY
+        let prevY = position.y
+        let supportY = (activePerchSurface() ?? highestPerchBelow(y: prevY))?.maxY ?? floorY
 
         // Handle playful hop arc if airborne
         if position.y > supportY || velocity.dy > 0 {
@@ -924,6 +929,25 @@ public struct PetBehaviorEngine: Sendable {
             guard topY > floorY + 8, topY <= maxY else { continue }
             guard centerX >= surface.minX + 10 && centerX <= surface.maxX - 10 else { continue }
             if abs(position.y - topY) <= 6 {
+                if let existing = best {
+                    if topY > existing.maxY { best = surface }
+                } else {
+                    best = surface
+                }
+            }
+        }
+        return best
+    }
+
+    private func highestPerchBelow(y referenceY: CGFloat) -> CGRect? {
+        guard perchOnWindows, dropThroughTimer <= 0 else { return nil }
+        let centerX = petCenter.x
+        var best: CGRect?
+        for surface in perchSurfaces {
+            let topY = surface.maxY
+            guard topY > floorY + 8, topY <= maxY else { continue }
+            guard centerX >= surface.minX + 10 && centerX <= surface.maxX - 10 else { continue }
+            if topY <= referenceY + 6 {
                 if let existing = best {
                     if topY > existing.maxY { best = surface }
                 } else {

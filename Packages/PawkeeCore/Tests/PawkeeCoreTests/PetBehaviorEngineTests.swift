@@ -306,4 +306,58 @@ struct PetBehaviorEngineTests {
         #expect(engine.facing == .left)
         #expect(engine.velocity.dx < -100)
     }
+
+    @Test("Toggling sleep while perched on a shelf keeps the pet sleeping on the shelf instead of teleporting to floor")
+    func toggleSleepStaysOnPerch() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        let shelf = CGRect(x: 100, y: 240, width: 320, height: 20)
+        engine.perchSurfaces = [shelf]
+        engine.setPosition(CGPoint(x: 180, y: shelf.maxY))
+
+        engine.toggleSleep()
+        #expect(engine.state == .sleeping)
+        #expect(engine.position.y == shelf.maxY)
+
+        // Stepping while sleeping on shelf should keep it perched and emit sleepZ
+        var sawSleepZ = false
+        for _ in 0..<40 {
+            let events = engine.step(dt: 0.05)
+            if events.contains(.sleepZ) { sawSleepZ = true }
+            #expect(engine.state == .sleeping)
+            #expect(engine.position.y == shelf.maxY)
+        }
+        #expect(sawSleepZ)
+    }
+
+    @Test("Tapping a pet perched on a shelf hops happily and lands back on the shelf without tunneling through")
+    func happyHopOnShelfLandsBackOnShelf() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        let shelf = CGRect(x: 100, y: 240, width: 320, height: 20)
+        engine.perchSurfaces = [shelf]
+        engine.setPosition(CGPoint(x: 180, y: shelf.maxY))
+
+        let events = engine.handleClick()
+        #expect(events.contains(.clicked))
+        #expect(engine.state == .happy)
+
+        // Step with 0.05s frame time (PlaygroundView's max dt) through the entire hop and happy duration
+        for _ in 0..<40 {
+            engine.step(dt: 0.05)
+            #expect(engine.position.y >= shelf.maxY - 0.5)
+        }
+        #expect(engine.position.y == shelf.maxY)
+        #expect(engine.state == .idle)
+    }
+
+    @Test("Toggling sleep while mid-air above a shelf settles onto that shelf instead of teleporting through it to floor")
+    func toggleSleepAboveShelfSettlesOnShelf() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        let shelf = CGRect(x: 100, y: 240, width: 320, height: 20)
+        engine.perchSurfaces = [shelf]
+        engine.setPosition(CGPoint(x: 180, y: shelf.maxY + 40))
+
+        engine.toggleSleep()
+        #expect(engine.state == .sleeping)
+        #expect(engine.position.y == shelf.maxY)
+    }
 }

@@ -52,10 +52,14 @@ struct SettingsView: View {
                     ))
                 }
 
-                Section("About Pawkee") {
+                Section {
                     LabeledContent("Privacy", value: "100% Offline · Zero API Keys")
                     LabeledContent("Platforms", value: "iPhone · iPad · Mac")
                     LabeledContent("Compatible Packs", value: ".pawkee · .macpet · .winpet")
+                } header: {
+                    Text("About Pawkee")
+                } footer: {
+                    Text("Dynamic Island Live Activity displays your custom pet photo directly on-device. Home Screen Widget custom-photo syncing requires an Apple App Groups entitlement (free Personal Team builds display Mochi in the Home Screen Widget).")
                 }
             }
             .navigationTitle("Settings")
