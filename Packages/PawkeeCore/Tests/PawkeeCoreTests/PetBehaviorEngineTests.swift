@@ -382,4 +382,139 @@ struct PetBehaviorEngineTests {
         #expect(abs(treat.position.y - shelf.maxY) < 0.5)
         #expect(treat.size == 22)
     }
+
+    @Test("Laser mode chases tightly to the laser dot instead of stopping 65pt away")
+    func laserTightChaseAndQuickPounce() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        var engine = PetBehaviorEngine(
+            screenBounds: bounds,
+            petSize: 96,
+            behaviorMode: .roam,
+            movementSpeed: 120
+        )
+        engine.setPosition(CGPoint(x: 40, y: 0))
+
+        let laser = CGPoint(x: 310, y: 24)
+        for _ in 0..<180 {
+            engine.step(dt: 1.0 / 60.0, laserLocation: laser)
+        }
+
+        // Must get much closer than cursorStopDistance (65pt)
+        #expect(abs(engine.petCenter.x - laser.x) <= 24)
+        #expect(engine.facing == .right)
+
+        // Trigger quick pounce, move laser to left side, and verify pet resumes chasing quickly
+        engine.triggerQuickPounce(towardX: laser.x)
+        #expect(engine.state == .happy)
+
+        let nextLaser = CGPoint(x: 70, y: 24)
+        for _ in 0..<180 {
+            engine.step(dt: 1.0 / 60.0, laserLocation: nextLaser)
+        }
+        #expect(abs(engine.petCenter.x - nextLaser.x) <= 24)
+        #expect(engine.facing == .left)
+    }
+
+    @Test("Pet perched on a shelf hops down to chase a laser dot off the shelf")
+    func laserDropsFromShelfWhenOffShelf() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        let shelf = CGRect(x: 18, y: 170, width: 180, height: 20)
+        var engine = PetBehaviorEngine(
+            screenBounds: bounds,
+            petSize: 96,
+            behaviorMode: .roam,
+            movementSpeed: 120
+        )
+        engine.perchSurfaces = [shelf]
+        engine.setPosition(CGPoint(x: 60, y: shelf.maxY))
+
+        // Laser is on the right side of the room, only 40pt below shelf (previously ignored by -70pt threshold!)
+        let laser = CGPoint(x: 330, y: shelf.maxY - 40)
+        var reachedFloor = false
+        for _ in 0..<180 {
+            engine.step(dt: 1.0 / 60.0, laserLocation: laser)
+            if engine.position.y == bounds.minY {
+                reachedFloor = true
+            }
+        }
+
+        #expect(reachedFloor)
+        #expect(engine.position.y < shelf.maxY)
+        #expect(abs(engine.petCenter.x - laser.x) <= 50)
+    }
+
+    @Test("Pet actively chases and leaps toward floating bubbles in roam mode")
+    func bubbleChaseAndLeap() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        var engine = PetBehaviorEngine(
+            screenBounds: bounds,
+            petSize: 96,
+            behaviorMode: .roam,
+            movementSpeed: 120
+        )
+        engine.setPosition(CGPoint(x: 30, y: 0))
+
+        // Overhead floating bubble on the right side
+        let bubble = CGPoint(x: 260, y: 145)
+        var sawChase = false
+        var sawLeapAboveFloor = false
+        for _ in 0..<180 {
+            engine.step(dt: 1.0 / 60.0, bubbleLocation: bubble)
+            if engine.state == .chasingCursor {
+                sawChase = true
+            }
+            if engine.position.y > 20 {
+                sawLeapAboveFloor = true
+            }
+        }
+
+        #expect(sawChase)
+        #expect(sawLeapAboveFloor)
+        #expect(abs(engine.petCenter.x - bubble.x) <= 75)
+    }
+
+    @Test("Pet perched on lower left shelf drops down to chase laser on upper right shelf instead of getting stuck")
+    func lowerShelfToUpperShelfLaserChase() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        let leftShelf = CGRect(x: 18, y: 170, width: 180, height: 20)
+        let rightShelf = CGRect(x: 192, y: 320, width: 180, height: 20)
+        var engine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .followMouse, movementSpeed: 130, seed: 7)
+        engine.perchSurfaces = [leftShelf, rightShelf]
+        engine.perchOnWindows = true
+        engine.setPosition(CGPoint(x: 60, y: leftShelf.maxY))
+
+        let upperLaser = CGPoint(x: 310, y: rightShelf.maxY + 12)
+        var droppedFromLeftShelf = false
+        for _ in 0..<240 {
+            _ = engine.step(dt: 1.0 / 60.0, laserLocation: upperLaser)
+            if engine.position.y < leftShelf.maxY - 10 {
+                droppedFromLeftShelf = true
+            }
+        }
+
+        #expect(droppedFromLeftShelf)
+        #expect(engine.petCenter.x > leftShelf.maxX)
+    }
+
+    @Test("Pet perched on lower left shelf drops down to chase high bubble on right side")
+    func lowerShelfToHighRightBubbleChase() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        let leftShelf = CGRect(x: 18, y: 170, width: 180, height: 20)
+        var engine = PetBehaviorEngine(screenBounds: bounds, petSize: 100, behaviorMode: .roam, movementSpeed: 130, seed: 11)
+        engine.perchSurfaces = [leftShelf]
+        engine.perchOnWindows = true
+        engine.setPosition(CGPoint(x: 60, y: leftShelf.maxY))
+
+        let highRightBubble = CGPoint(x: 320, y: 360)
+        var droppedFromLeftShelf = false
+        for _ in 0..<180 {
+            _ = engine.step(dt: 1.0 / 60.0, bubbleLocation: highRightBubble)
+            if engine.position.y < leftShelf.maxY - 10 {
+                droppedFromLeftShelf = true
+            }
+        }
+
+        #expect(droppedFromLeftShelf)
+        #expect(engine.petCenter.x > leftShelf.maxX)
+    }
 }

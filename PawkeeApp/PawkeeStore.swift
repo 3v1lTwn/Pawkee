@@ -30,7 +30,9 @@ final class PawkeeStore {
     var errorMessage: String?
 
     private var imageCache: [String: CGImage] = [:]
+    private var anchorCache: [String: PetAccessoryAnchor] = [:]
     private var accessoryCache: [UUID: PetAccessory] = [:]
+    private var fitOffsetCache: [UUID: AccessoryFitOffset] = [:]
 
     var wallpaperURL: URL {
         storage.baseDirectory.appendingPathComponent("wallpaper.png")
@@ -89,16 +91,42 @@ final class PawkeeStore {
         return accessoryCache[petID] ?? .none
     }
 
+    func accessoryFitOffset(for petID: UUID) -> AccessoryFitOffset {
+        if petID == settings.selectedPetID {
+            return careState.accessoryFitOffset
+        }
+        return fitOffsetCache[petID] ?? .zero
+    }
+
+    func accessoryAnchor(for profile: PetProfile, pose: PetPose, image: CGImage) -> PetAccessoryAnchor {
+        let key = "\(profile.id.uuidString)|\(pose.rawValue)|\(image.width)x\(image.height)"
+        if let cached = anchorCache[key] {
+            return cached
+        }
+        let detected = PetAccessoryAnchors.detect(
+            in: image,
+            isSideProfileFacingRight: profile.hasPosePack,
+            pose: profile.hasPosePack ? pose : nil
+        )
+        anchorCache[key] = detected
+        return detected
+    }
+
     private func refreshAccessoryCache() {
         var next: [UUID: PetAccessory] = [:]
+        var nextOffsets: [UUID: AccessoryFitOffset] = [:]
         for id in settings.resolvedActivePetIDs {
             if id == settings.selectedPetID {
                 next[id] = careState.equippedAccessory
+                nextOffsets[id] = careState.accessoryFitOffset
             } else {
-                next[id] = storage.loadCareState(for: id).equippedAccessory
+                let loaded = storage.loadCareState(for: id)
+                next[id] = loaded.equippedAccessory
+                nextOffsets[id] = loaded.accessoryFitOffset
             }
         }
         accessoryCache = next
+        fitOffsetCache = nextOffsets
     }
 
     func saveSettings() {
@@ -163,6 +191,14 @@ final class PawkeeStore {
         accessoryCache[settings.selectedPetID] = accessory
         saveCareState()
         return true
+    }
+
+    func updateAccessoryFitOffset(_ offset: AccessoryFitOffset) {
+        var sanitized = offset
+        sanitized.sanitize()
+        careState.accessoryFitOffset = sanitized
+        fitOffsetCache[settings.selectedPetID] = sanitized
+        saveCareState()
     }
 
     func toggleActivePet(_ id: UUID) {
@@ -249,6 +285,7 @@ final class PawkeeStore {
             loadCareStateForSelectedPet()
             refreshAccessoryCache()
             imageCache.removeAll()
+            anchorCache.removeAll()
             syncWidgetSnapshot(status: careState.moodLabel, emoji: "🐾", reloadWidgets: true)
             let profile = selectedProfile
             Task { @MainActor in
@@ -303,6 +340,7 @@ final class PawkeeStore {
             )
             profiles = storage.loadProfiles()
             imageCache.removeAll()
+            anchorCache.removeAll()
             selectPet(profile.id)
             statusMessage = "Imported \"\(profile.name)\" from photo!"
         } catch {
@@ -331,6 +369,7 @@ final class PawkeeStore {
             let profile = try storage.savePosePack(for: created.id, poses: sliced.poses)
             profiles = storage.loadProfiles()
             imageCache.removeAll()
+            anchorCache.removeAll()
             selectPet(profile.id)
             statusMessage = "Imported \"\(profile.name)\" with \(sliced.poses.count) animated poses!"
         } catch {
@@ -348,6 +387,7 @@ final class PawkeeStore {
             let profile = try MacPetArchive.importData(data, into: storage)
             profiles = storage.loadProfiles()
             imageCache.removeAll()
+            anchorCache.removeAll()
             selectPet(profile.id)
             statusMessage = "Imported \"\(profile.name)\" archive!"
         } catch {

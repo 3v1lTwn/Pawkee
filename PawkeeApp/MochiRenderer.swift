@@ -399,30 +399,39 @@ enum PawkeeRenderer {
         in ctx: inout GraphicsContext,
         size: CGFloat,
         accessory: PetAccessory,
+        drawRect: CGRect? = nil,
+        anchor: PetAccessoryAnchor? = nil,
+        fitOffset: AccessoryFitOffset = .zero,
         isBuiltIn: Bool,
         profileID: UUID? = nil
     ) {
         guard accessory != .none else { return }
-        let w = size
-        let h = size
+        let frame = drawRect ?? CGRect(x: 0, y: 0, width: size, height: size)
+        let resolvedAnchor = anchor ?? (isBuiltIn ? PetAccessoryAnchor.builtIn(for: profileID) : .defaultSideProfile)
         let ink = Color(red: 0.18, green: 0.12, blue: 0.08)
 
-        let isPip = (profileID == PetProfile.builtInPipID)
+        let dx = CGFloat(fitOffset.offsetX) * size
+        let dy = CGFloat(fitOffset.offsetY) * size
+        let userScale = CGFloat(fitOffset.scale)
 
-        // Anchor coordinates tailored to each built-in pet vs custom pet portraits
-        let headX: CGFloat = isPip ? w * 0.54 : (isBuiltIn ? w * 0.66 : w * 0.50)
-        let headTopY: CGFloat = isPip ? h * 0.26 : (isBuiltIn ? h * 0.25 : h * 0.14)
-        let eyeY: CGFloat = isPip ? h * 0.42 : (isBuiltIn ? h * 0.42 : h * 0.34)
-        let neckX: CGFloat = isPip ? w * 0.54 : (isBuiltIn ? w * 0.60 : w * 0.50)
-        let neckY: CGFloat = isPip ? h * 0.64 : (isBuiltIn ? h * 0.62 : h * 0.66)
+        let headX = frame.minX + resolvedAnchor.headTop.x * frame.width + dx
+        let headTopY = frame.minY + resolvedAnchor.headTop.y * frame.height + dy
+        let eyeX = frame.minX + resolvedAnchor.eyeCenter.x * frame.width + dx
+        let eyeY = frame.minY + resolvedAnchor.eyeCenter.y * frame.height + dy
+        let neckX = frame.minX + resolvedAnchor.neck.x * frame.width + dx
+        let neckY = frame.minY + resolvedAnchor.neck.y * frame.height + dy
+
+        // Scale accessories proportionally to the pet's actual head width (clamped for extreme aspect ratios)
+        let rawHeadRef = resolvedAnchor.headWidthRatio * frame.width
+        let headRef = max(size * 0.24, min(size * 0.52, rawHeadRef)) * userScale
 
         switch accessory {
         case .none:
             break
 
         case .bowTie:
-            let bw = w * 0.11
-            let bh = h * 0.065
+            let bw = headRef * 0.27
+            let bh = headRef * 0.16
             let red = Color(red: 0.90, green: 0.22, blue: 0.30)
             let darkRed = Color(red: 0.68, green: 0.12, blue: 0.20)
             var leftWing = Path()
@@ -437,67 +446,70 @@ enum PawkeeRenderer {
             rightWing.closeSubpath()
             ctx.fill(leftWing, with: .color(red))
             ctx.fill(rightWing, with: .color(red))
-            ctx.stroke(leftWing, with: .color(darkRed), lineWidth: 1.2)
-            ctx.stroke(rightWing, with: .color(darkRed), lineWidth: 1.2)
-            let knot = Path(ellipseIn: CGRect(x: neckX - bw * 0.28, y: neckY - bh * 0.45, width: bw * 0.56, height: bh * 0.9))
+            ctx.stroke(leftWing, with: .color(darkRed), lineWidth: max(1.0, headRef * 0.024))
+            ctx.stroke(rightWing, with: .color(darkRed), lineWidth: max(1.0, headRef * 0.024))
+            let knot = Path(ellipseIn: CGRect(x: neckX - bw * 0.28, y: neckY - bh * 0.45, width: bw * 0.56, height: bh * 0.90))
             ctx.fill(knot, with: .color(darkRed))
 
         case .partyHat:
-            let hatW = w * 0.24
-            let hatH = h * 0.25
+            let hatW = headRef * 0.56
+            let hatH = headRef * 0.58
+            let baseY = headTopY + headRef * 0.06
+            let apexX = headX + hatW * 0.06
+            let apexY = baseY - hatH
             var cone = Path()
-            cone.move(to: CGPoint(x: headX - hatW * 0.5, y: headTopY + h * 0.02))
-            cone.addLine(to: CGPoint(x: headX + w * 0.02, y: headTopY - hatH))
-            cone.addLine(to: CGPoint(x: headX + hatW * 0.5, y: headTopY + h * 0.02))
+            cone.move(to: CGPoint(x: headX - hatW * 0.5, y: baseY))
+            cone.addLine(to: CGPoint(x: apexX, y: apexY))
+            cone.addLine(to: CGPoint(x: headX + hatW * 0.5, y: baseY))
             cone.closeSubpath()
             ctx.fill(
                 cone,
                 with: .linearGradient(
                     Gradient(colors: [Color(red: 0.98, green: 0.36, blue: 0.62), Color(red: 0.45, green: 0.32, blue: 0.95)]),
-                    startPoint: CGPoint(x: headX, y: headTopY - hatH),
-                    endPoint: CGPoint(x: headX, y: headTopY + h * 0.02)
+                    startPoint: CGPoint(x: apexX, y: apexY),
+                    endPoint: CGPoint(x: headX, y: baseY)
                 )
             )
-            ctx.stroke(cone, with: .color(.white.opacity(0.65)), lineWidth: 1.4)
+            ctx.stroke(cone, with: .color(.white.opacity(0.65)), lineWidth: max(1.0, headRef * 0.028))
             // Festive dots
-            let d1 = Path(ellipseIn: CGRect(x: headX - hatW * 0.16, y: headTopY - hatH * 0.42, width: w * 0.04, height: w * 0.04))
-            let d2 = Path(ellipseIn: CGRect(x: headX + hatW * 0.08, y: headTopY - hatH * 0.26, width: w * 0.04, height: w * 0.04))
+            let dotD = headRef * 0.09
+            let d1 = Path(ellipseIn: CGRect(x: headX - hatW * 0.16, y: baseY - hatH * 0.45, width: dotD, height: dotD))
+            let d2 = Path(ellipseIn: CGRect(x: headX + hatW * 0.08, y: baseY - hatH * 0.28, width: dotD, height: dotD))
             ctx.fill(d1, with: .color(.yellow))
             ctx.fill(d2, with: .color(.cyan))
             // Pom-pom
-            let pomR = w * 0.045
-            let pom = Path(ellipseIn: CGRect(x: headX + w * 0.02 - pomR, y: headTopY - hatH - pomR, width: pomR * 2, height: pomR * 2))
+            let pomR = headRef * 0.10
+            let pom = Path(ellipseIn: CGRect(x: apexX - pomR, y: apexY - pomR, width: pomR * 2, height: pomR * 2))
             ctx.fill(pom, with: .color(Color(red: 1.0, green: 0.86, blue: 0.28)))
 
         case .sunglasses:
-            let lensW = w * 0.155
-            let lensH = h * 0.095
-            let gap = w * 0.04
-            let cx = isBuiltIn ? (headX + w * 0.02) : headX
-            let leftRect = CGRect(x: cx - gap * 0.5 - lensW, y: eyeY - lensH * 0.5, width: lensW, height: lensH)
-            let rightRect = CGRect(x: cx + gap * 0.5, y: eyeY - lensH * 0.5, width: lensW, height: lensH)
+            let lensW = headRef * 0.34
+            let lensH = headRef * 0.21
+            let gap = headRef * 0.08
+            let leftRect = CGRect(x: eyeX - gap * 0.5 - lensW, y: eyeY - lensH * 0.5, width: lensW, height: lensH)
+            let rightRect = CGRect(x: eyeX + gap * 0.5, y: eyeY - lensH * 0.5, width: lensW, height: lensH)
             let leftLens = Path(roundedRect: leftRect, cornerRadius: lensH * 0.35)
             let rightLens = Path(roundedRect: rightRect, cornerRadius: lensH * 0.35)
             ctx.fill(leftLens, with: .color(Color(red: 0.10, green: 0.11, blue: 0.16).opacity(0.92)))
             ctx.fill(rightLens, with: .color(Color(red: 0.10, green: 0.11, blue: 0.16).opacity(0.92)))
-            ctx.stroke(leftLens, with: .color(ink), lineWidth: 1.6)
-            ctx.stroke(rightLens, with: .color(ink), lineWidth: 1.6)
+            ctx.stroke(leftLens, with: .color(ink), lineWidth: max(1.2, headRef * 0.032))
+            ctx.stroke(rightLens, with: .color(ink), lineWidth: max(1.2, headRef * 0.032))
             var bridge = Path()
             bridge.move(to: CGPoint(x: leftRect.maxX, y: eyeY - lensH * 0.15))
             bridge.addLine(to: CGPoint(x: rightRect.minX, y: eyeY - lensH * 0.15))
-            ctx.stroke(bridge, with: .color(ink), lineWidth: 2.0)
+            ctx.stroke(bridge, with: .color(ink), lineWidth: max(1.5, headRef * 0.04))
             // Specular glint
             var glint = Path()
-            glint.move(to: CGPoint(x: leftRect.minX + lensW * 0.25, y: leftRect.minY + lensH * 0.22))
-            glint.addLine(to: CGPoint(x: leftRect.minX + lensW * 0.55, y: leftRect.minY + lensH * 0.22))
-            glint.move(to: CGPoint(x: rightRect.minX + lensW * 0.25, y: rightRect.minY + lensH * 0.22))
-            glint.addLine(to: CGPoint(x: rightRect.minX + lensW * 0.55, y: rightRect.minY + lensH * 0.22))
-            ctx.stroke(glint, with: .color(.white.opacity(0.55)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            glint.move(to: CGPoint(x: leftRect.minX + lensW * 0.24, y: leftRect.minY + lensH * 0.24))
+            glint.addLine(to: CGPoint(x: leftRect.minX + lensW * 0.56, y: leftRect.minY + lensH * 0.24))
+            glint.move(to: CGPoint(x: rightRect.minX + lensW * 0.24, y: rightRect.minY + lensH * 0.24))
+            glint.addLine(to: CGPoint(x: rightRect.minX + lensW * 0.56, y: rightRect.minY + lensH * 0.24))
+            ctx.stroke(glint, with: .color(.white.opacity(0.58)), style: StrokeStyle(lineWidth: max(1.2, headRef * 0.03), lineCap: .round))
 
         case .crown:
-            let cw = w * 0.26
-            let ch = h * 0.15
-            let baseY = headTopY + h * 0.015
+            let cw = headRef * 0.62
+            let ch = headRef * 0.36
+            let baseY = headTopY + headRef * 0.06
             var crown = Path()
             crown.move(to: CGPoint(x: headX - cw * 0.5, y: baseY))
             crown.addLine(to: CGPoint(x: headX - cw * 0.55, y: baseY - ch * 0.85))
@@ -515,10 +527,10 @@ enum PawkeeRenderer {
                     endPoint: CGPoint(x: headX, y: baseY)
                 )
             )
-            ctx.stroke(crown, with: .color(Color(red: 0.65, green: 0.42, blue: 0.06)), lineWidth: 1.4)
+            ctx.stroke(crown, with: .color(Color(red: 0.65, green: 0.42, blue: 0.06)), lineWidth: max(1.1, headRef * 0.028))
             // Royal jewels
-            let gemSize = w * 0.036
-            ctx.fill(Path(ellipseIn: CGRect(x: headX - gemSize * 0.5, y: baseY - ch * 0.40, width: gemSize, height: gemSize)), with: .color(.red))
+            let gemSize = headRef * 0.085
+            ctx.fill(Path(ellipseIn: CGRect(x: headX - gemSize * 0.5, y: baseY - ch * 0.42, width: gemSize, height: gemSize)), with: .color(.red))
             ctx.fill(Path(ellipseIn: CGRect(x: headX - cw * 0.30, y: baseY - ch * 0.30, width: gemSize * 0.85, height: gemSize * 0.85)), with: .color(.cyan))
             ctx.fill(Path(ellipseIn: CGRect(x: headX + cw * 0.22, y: baseY - ch * 0.30, width: gemSize * 0.85, height: gemSize * 0.85)), with: .color(.green))
         }

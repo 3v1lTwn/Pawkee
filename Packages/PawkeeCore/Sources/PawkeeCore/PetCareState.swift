@@ -57,6 +57,7 @@ public struct PetCareState: Codable, Equatable, Sendable {
     public var lastInteractionDate: Date
     public var lastDecayDate: Date?
     public var equippedAccessory: PetAccessory
+    public var accessoryFitOffset: AccessoryFitOffset
 
     public static let minRestingEnergy: Double = 0.15
     public static let minRestingHappiness: Double = 0.25
@@ -70,7 +71,8 @@ public struct PetCareState: Codable, Equatable, Sendable {
         dailyStreak: Int = 1,
         lastInteractionDate: Date = Date(),
         lastDecayDate: Date? = nil,
-        equippedAccessory: PetAccessory = .none
+        equippedAccessory: PetAccessory = .none,
+        accessoryFitOffset: AccessoryFitOffset = .zero
     ) {
         self.energy = Self.clamp01(energy)
         self.happiness = Self.clamp01(happiness)
@@ -80,9 +82,47 @@ public struct PetCareState: Codable, Equatable, Sendable {
         self.lastInteractionDate = lastInteractionDate
         self.lastDecayDate = lastDecayDate
         self.equippedAccessory = equippedAccessory
+        self.accessoryFitOffset = accessoryFitOffset
+        self.accessoryFitOffset.sanitize()
         if !self.equippedAccessory.isUnlocked(at: self.bondLevel) {
             self.equippedAccessory = .none
         }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case energy
+        case happiness
+        case fullness
+        case bondXP
+        case dailyStreak
+        case lastInteractionDate
+        case lastDecayDate
+        case equippedAccessory
+        case accessoryFitOffset
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let energy = try c.decodeIfPresent(Double.self, forKey: .energy) ?? 0.90
+        let happiness = try c.decodeIfPresent(Double.self, forKey: .happiness) ?? 0.85
+        let fullness = try c.decodeIfPresent(Double.self, forKey: .fullness) ?? 0.80
+        let bondXP = try c.decodeIfPresent(Int.self, forKey: .bondXP) ?? 0
+        let dailyStreak = try c.decodeIfPresent(Int.self, forKey: .dailyStreak) ?? 1
+        let lastInteractionDate = try c.decodeIfPresent(Date.self, forKey: .lastInteractionDate) ?? Date()
+        let lastDecayDate = try c.decodeIfPresent(Date.self, forKey: .lastDecayDate)
+        let equippedAccessory = try c.decodeIfPresent(PetAccessory.self, forKey: .equippedAccessory) ?? .none
+        let fitOffset = try c.decodeIfPresent(AccessoryFitOffset.self, forKey: .accessoryFitOffset) ?? .zero
+        self.init(
+            energy: energy,
+            happiness: happiness,
+            fullness: fullness,
+            bondXP: bondXP,
+            dailyStreak: dailyStreak,
+            lastInteractionDate: lastInteractionDate,
+            lastDecayDate: lastDecayDate,
+            equippedAccessory: equippedAccessory,
+            accessoryFitOffset: fitOffset
+        )
     }
 
     /// Reference timestamp for the next `applyTimeDecay` call so repeated loads never double-decay.
@@ -205,6 +245,7 @@ public struct PetCareState: Codable, Equatable, Sendable {
         fullness = Self.clamp01(fullness)
         bondXP = max(0, bondXP)
         dailyStreak = max(1, dailyStreak)
+        accessoryFitOffset.sanitize()
         if !equippedAccessory.isUnlocked(at: bondLevel) {
             equippedAccessory = .none
         }

@@ -107,7 +107,7 @@ final class PlaygroundSimulation {
         var wobblePhase: Double
         var wobbleAmp: CGFloat
         var age: Double = 0
-        let maxAge: Double = 9.0
+        let maxAge: Double = 11.0
     }
 
     struct LaserTrailPoint: Identifiable {
@@ -229,6 +229,7 @@ final class PlaygroundSimulation {
             laserLocation = nil
             laserTrail.removeAll()
         }
+        activeToy = nil
         for id in activePetIDs {
             if engines[id]?.state == .sleeping {
                 engines[id]?.wakeUp()
@@ -300,7 +301,7 @@ final class PlaygroundSimulation {
     private func setLaserLocation(_ phys: CGPoint) {
         laserLocation = phys
         if let prev = lastPouncedLaserLocation {
-            if hypot(phys.x - prev.x, phys.y - prev.y) >= 18 {
+            if hypot(phys.x - prev.x, phys.y - prev.y) >= 14 {
                 laserMovedSincePounce = true
             }
         } else {
@@ -314,6 +315,12 @@ final class PlaygroundSimulation {
             isPaused = false
             lastTick = nil
         }
+        if isLaserActive {
+            isLaserActive = false
+            laserLocation = nil
+            laserTrail.removeAll()
+        }
+        activeToy = nil
         for id in activePetIDs {
             if engines[id]?.state == .sleeping {
                 engines[id]?.wakeUp()
@@ -325,18 +332,31 @@ final class PlaygroundSimulation {
         for i in 0..<count {
             let spread = CGFloat(i + 1) / CGFloat(count + 1)
             let bx = max(32, min(w - 32, w * spread + CGFloat.random(in: -28...28)))
-            let by = max(24, screenBounds.minY + CGFloat.random(in: 24...(h * 0.28)))
+            let by = max(24, screenBounds.minY + CGFloat.random(in: (h * 0.08)...(h * 0.32)))
             bubbles.append(FloatingBubble(
                 x: bx,
                 y: by,
                 radius: CGFloat.random(in: 17...27),
-                vy: CGFloat.random(in: 30...54),
+                vy: CGFloat.random(in: 22...38),
                 wobblePhase: Double.random(in: 0...(Double.pi * 2)),
-                wobbleAmp: CGFloat.random(in: 14...28)
+                wobbleAmp: CGFloat.random(in: 12...24)
             ))
         }
         SoundAndHapticsEngine.shared.playHop()
         SoundAndHapticsEngine.shared.playImpact(.light)
+    }
+
+    private func bestBubbleTarget(for eng: PetBehaviorEngine) -> CGPoint? {
+        guard !bubbles.isEmpty else { return nil }
+        let maxReachY = eng.position.y + eng.petSize * 2.45
+        let reachable = bubbles.filter { $0.y <= maxReachY }
+        let candidates = reachable.isEmpty ? bubbles : reachable
+        let best = candidates.min { a, b in
+            let distA = hypot(a.x - eng.petCenter.x, (a.y - eng.petCenter.y) * 1.4)
+            let distB = hypot(b.x - eng.petCenter.x, (b.y - eng.petCenter.y) * 1.4)
+            return distA < distB
+        }
+        return best.map { CGPoint(x: $0.x, y: $0.y) }
     }
 
     func handleShake(settings: PetSettings) {
@@ -506,7 +526,8 @@ final class PlaygroundSimulation {
             laserPounceCooldown = max(0, laserPounceCooldown - dt)
         }
 
-        let cursor = isLaserActive ? laserLocation : ((settings.behaviorMode == .followMouse) ? touchTarget : nil)
+        let cursor = (settings.behaviorMode == .followMouse) ? touchTarget : nil
+        let activeLaser = isLaserActive ? laserLocation : nil
         let desiredMode: PetBehaviorMode = isLaserActive ? .followMouse : settings.behaviorMode
 
         // Step every active pet simultaneously
@@ -517,11 +538,14 @@ final class PlaygroundSimulation {
             }
             let toyCenter = (activeToy?.isActive == true) ? activeToy?.center : nil
             let toyKind = activeToy?.kind ?? .ball
+            let bubbleTarget = (activeLaser == nil && toyCenter == nil) ? bestBubbleTarget(for: eng) : nil
             let events = eng.step(
                 dt: dt,
                 cursorLocation: cursor,
                 toyLocation: toyCenter,
-                toyKind: toyKind
+                toyKind: toyKind,
+                laserLocation: activeLaser,
+                bubbleLocation: bubbleTarget
             )
 
             if settings.showParticles {
@@ -545,7 +569,7 @@ final class PlaygroundSimulation {
                 SoundAndHapticsEngine.shared.playImpact(.soft)
             }
 
-            // Laser pounce detection (shared cooldown across pets)
+            // Laser pounce detection (shared cooldown across pets — only when pet actually reaches the dot!)
             if isLaserActive,
                laserMovedSincePounce,
                laserPounceCooldown <= 0,
@@ -554,13 +578,13 @@ final class PlaygroundSimulation {
                let laser = laserLocation {
                 let dx = abs(eng.petCenter.x - laser.x)
                 let dy = abs(eng.petCenter.y - laser.y)
-                let horizontalReach = max(eng.petSize * 0.65, PetBehaviorEngine.cursorStopDistance + 24)
-                let verticalReach = max(eng.petSize * 0.90, 90)
+                let horizontalReach = max(28, eng.petSize * 0.34)
+                let verticalReach = max(46, eng.petSize * 0.55)
                 if dx <= horizontalReach && dy <= verticalReach {
-                    laserPounceCooldown = 1.1
+                    laserPounceCooldown = 0.65
                     laserMovedSincePounce = false
                     lastPouncedLaserLocation = laser
-                    _ = eng.handleClick()
+                    eng.triggerQuickPounce(towardX: laser.x)
                     if settings.showParticles {
                         particles.append(FloatingParticle(symbol: "✨", x: laser.x, y: laser.y + 16))
                     }
@@ -603,7 +627,8 @@ final class PlaygroundSimulation {
                     continue
                 }
                 let pt = CGPoint(x: b.x, y: b.y)
-                if petHitRects.contains(where: { $0.contains(pt) }) {
+                let pad = b.radius * 0.65
+                if petHitRects.contains(where: { $0.insetBy(dx: -pad, dy: -pad).contains(pt) }) {
                     if settings.showParticles {
                         particles.append(FloatingParticle(symbol: "✨", x: b.x, y: b.y))
                     }
@@ -644,7 +669,8 @@ final class PlaygroundSimulation {
         let activeToyKind = (activeToy?.isActive == true) ? activeToy?.kind : nil
         let careMood = store.careState.moodLabel
         let energyBucket = Int((store.careState.energy * 20.0).rounded())
-        let statusKey = "\(primary.state.rawValue)|\(activeToyKind?.rawValue ?? "none")|\(isLaserActive)|\(careMood)|\(energyBucket)|\(activePetIDs.count)"
+        let hasBubbles = !bubbles.isEmpty
+        let statusKey = "\(primary.state.rawValue)|\(activeToyKind?.rawValue ?? "none")|\(isLaserActive)|\(hasBubbles)|\(careMood)|\(energyBucket)|\(activePetIDs.count)"
         if statusKey != lastSyncedStatusKey {
             lastSyncedStatusKey = statusKey
             let (mood, status, emoji) = statusTuple(for: primary.state, toyKind: activeToyKind, careMood: careMood)
@@ -897,7 +923,11 @@ final class PlaygroundSimulation {
             switch toyKind {
             case .treat: return ("Hungry", "Heading for treat", "🦴")
             case .ball: return ("Playful", "Chasing ball", "🎾")
-            case nil: return ("Curious", "Following you", "🐾")
+            case nil:
+                if !bubbles.isEmpty {
+                    return ("Playful", "Chasing bubbles", "🫧")
+                }
+                return ("Curious", "Following you", "🐾")
             }
         case .climbing: return ("Curious", "Climbing", "🐾")
         case .walking: return (careMood, "\(careMood) · Roaming", "🐾")
@@ -1787,7 +1817,9 @@ struct PlaygroundView: View {
         petCtx.scaleBy(x: sx, y: sy)
         petCtx.translateBy(x: -petSize * 0.5, y: -petSize)
 
-        if let cg = selectSprite(for: profile, engine: eng) {
+        let accessoryDrawRect: CGRect
+        let accessoryAnchor: PetAccessoryAnchor
+        if let (cg, pose) = selectSprite(for: profile, engine: eng) {
             let img = Image(decorative: cg, scale: 1.0)
             // Preserve exact natural aspect ratio and anchor paws cleanly to the bottom edge (never squish!)
             let iw = max(1, CGFloat(cg.width))
@@ -1797,7 +1829,10 @@ struct PlaygroundView: View {
             let drawH = ih * fitScale
             let drawX = (petSize - drawW) * 0.5
             let drawY = petSize - drawH
-            petCtx.draw(img, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+            let rect = CGRect(x: drawX, y: drawY, width: drawW, height: drawH)
+            petCtx.draw(img, in: rect)
+            accessoryDrawRect = rect
+            accessoryAnchor = store.accessoryAnchor(for: profile, pose: pose, image: cg)
         } else {
             PawkeeRenderer.drawBuiltInPet(
                 id: profile.id,
@@ -1807,11 +1842,16 @@ struct PlaygroundView: View {
                 gaitPhase: eng.gaitPhase,
                 state: eng.state
             )
+            accessoryDrawRect = CGRect(x: 0, y: 0, width: petSize, height: petSize)
+            accessoryAnchor = PetAccessoryAnchor.builtIn(for: profile.id)
         }
         PawkeeRenderer.drawAccessory(
             in: &petCtx,
             size: petSize,
             accessory: store.equippedAccessory(for: profile.id),
+            drawRect: accessoryDrawRect,
+            anchor: accessoryAnchor,
+            fitOffset: store.accessoryFitOffset(for: profile.id),
             isBuiltIn: profile.isBuiltIn,
             profileID: profile.id
         )
@@ -1896,7 +1936,7 @@ struct PlaygroundView: View {
         }
     }
 
-    private func selectSprite(for profile: PetProfile, engine: PetBehaviorEngine) -> CGImage? {
+    private func selectSprite(for profile: PetProfile, engine: PetBehaviorEngine) -> (CGImage, PetPose)? {
         guard !profile.isBuiltIn else { return nil }
         let pose: PetPose
         switch engine.state {
@@ -1921,7 +1961,13 @@ struct PlaygroundView: View {
             let cycle = engine.animationPhase.truncatingRemainder(dividingBy: 5.0)
             pose = (cycle >= 3.2 && cycle < 4.6) ? .idle2 : .idle
         }
-        return store.cgImage(for: profile, pose: pose) ?? store.cgImage(for: profile, pose: .idle)
+        if let img = store.cgImage(for: profile, pose: pose) {
+            return (img, pose)
+        }
+        if let fallback = store.cgImage(for: profile, pose: .idle) {
+            return (fallback, .idle)
+        }
+        return nil
     }
 }
 
@@ -1992,6 +2038,8 @@ private struct CareAndAccessoriesSheet: View {
                         Text("Accessories")
                             .font(.headline)
 
+                        accessoryLivePreview(care: care)
+
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
                             ForEach(PetAccessory.allCases) { accessory in
                                 let unlocked = accessory.isUnlocked(at: care.bondLevel)
@@ -2040,6 +2088,65 @@ private struct CareAndAccessoriesSheet: View {
                                 .disabled(!unlocked)
                             }
                         }
+
+                        if care.equippedAccessory != .none {
+                            Divider()
+                                .padding(.vertical, 4)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Fine-Tune Fit")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if !care.accessoryFitOffset.isDefault {
+                                        Button("Reset") {
+                                            store.updateAccessoryFitOffset(.zero)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                    }
+                                }
+
+                                fitSlider(
+                                    title: "Horizontal",
+                                    value: Binding(
+                                        get: { store.careState.accessoryFitOffset.offsetX },
+                                        set: { val in
+                                            var next = store.careState.accessoryFitOffset
+                                            next.offsetX = val
+                                            store.updateAccessoryFitOffset(next)
+                                        }
+                                    ),
+                                    range: -0.30...0.30
+                                )
+
+                                fitSlider(
+                                    title: "Vertical",
+                                    value: Binding(
+                                        get: { store.careState.accessoryFitOffset.offsetY },
+                                        set: { val in
+                                            var next = store.careState.accessoryFitOffset
+                                            next.offsetY = val
+                                            store.updateAccessoryFitOffset(next)
+                                        }
+                                    ),
+                                    range: -0.30...0.30
+                                )
+
+                                fitSlider(
+                                    title: "Size",
+                                    value: Binding(
+                                        get: { store.careState.accessoryFitOffset.scale },
+                                        set: { val in
+                                            var next = store.careState.accessoryFitOffset
+                                            next.scale = val
+                                            store.updateAccessoryFitOffset(next)
+                                        }
+                                    ),
+                                    range: 0.60...1.50
+                                )
+                            }
+                        }
                     }
                     .padding(14)
                     .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
@@ -2071,6 +2178,71 @@ private struct CareAndAccessoriesSheet: View {
             }
             ProgressView(value: value)
                 .tint(tint)
+        }
+    }
+
+    private func accessoryLivePreview(care: PetCareState) -> some View {
+        let profile = store.selectedProfile
+        return Canvas { ctx, size in
+            let petSize: CGFloat = min(size.width * 0.56, size.height * 0.72)
+            let originX = (size.width - petSize) * 0.5
+            let originY = size.height - petSize - 8
+
+            var petCtx = ctx
+            petCtx.translateBy(x: originX, y: originY)
+
+            let drawRect: CGRect
+            let anchor: PetAccessoryAnchor
+            if !profile.isBuiltIn,
+               let cg = store.cgImage(for: profile, pose: .idle) ?? store.cgImage(for: profile, pose: .walk1) {
+                let pose: PetPose = store.cgImage(for: profile, pose: .idle) != nil ? .idle : .walk1
+                let img = Image(decorative: cg, scale: 1.0)
+                let iw = max(1, CGFloat(cg.width))
+                let ih = max(1, CGFloat(cg.height))
+                let fitScale = min(petSize / iw, petSize / ih)
+                let drawW = iw * fitScale
+                let drawH = ih * fitScale
+                let rect = CGRect(x: (petSize - drawW) * 0.5, y: petSize - drawH, width: drawW, height: drawH)
+                petCtx.draw(img, in: rect)
+                drawRect = rect
+                anchor = store.accessoryAnchor(for: profile, pose: pose, image: cg)
+            } else {
+                PawkeeRenderer.drawBuiltInPet(
+                    id: profile.id,
+                    in: &petCtx,
+                    size: petSize,
+                    animationPhase: 0.5,
+                    gaitPhase: 0,
+                    state: .idle
+                )
+                drawRect = CGRect(x: 0, y: 0, width: petSize, height: petSize)
+                anchor = PetAccessoryAnchor.builtIn(for: profile.id)
+            }
+
+            PawkeeRenderer.drawAccessory(
+                in: &petCtx,
+                size: petSize,
+                accessory: care.equippedAccessory,
+                drawRect: drawRect,
+                anchor: anchor,
+                fitOffset: care.accessoryFitOffset,
+                isBuiltIn: profile.isBuiltIn,
+                profileID: profile.id
+            )
+        }
+        .frame(height: 148)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func fitSlider(title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+            Slider(value: value, in: range)
+                .controlSize(.small)
         }
     }
 }

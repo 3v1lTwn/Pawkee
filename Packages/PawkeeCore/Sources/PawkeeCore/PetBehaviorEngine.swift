@@ -135,7 +135,9 @@ public struct PetBehaviorEngine: Sendable {
         dt rawDt: Double,
         cursorLocation: CGPoint? = nil,
         toyLocation: CGPoint? = nil,
-        toyKind: PetToyKind = .ball
+        toyKind: PetToyKind = .ball,
+        laserLocation: CGPoint? = nil,
+        bubbleLocation: CGPoint? = nil
     ) -> [PetInteractionEvent] {
         guard rawDt.isFinite, rawDt > 0 else { return [] }
         // Cap dt so sleep/wake or frame drops never cause teleportation
@@ -212,8 +214,12 @@ public struct PetBehaviorEngine: Sendable {
                 stepFalling(dt: dt, events: &events)
             } else {
                 position.y = supportY
-                if let toy = toyLocation {
+                if let laser = laserLocation {
+                    stepChasingLaser(dt: dt, laserLocation: laser, support: support)
+                } else if let toy = toyLocation {
                     stepChasingToy(dt: dt, toyLocation: toy, toyKind: toyKind, support: support, events: &events)
+                } else if let bubble = bubbleLocation {
+                    stepChasingBubble(dt: dt, bubbleLocation: bubble, support: support)
                 } else {
                     stepGrounded(dt: dt, cursorLocation: cursorLocation, support: support)
                 }
@@ -236,6 +242,26 @@ public struct PetBehaviorEngine: Sendable {
         velocity = CGVector(dx: 0, dy: 260)
         squashY = 1.22
         return [.clicked, .heart]
+    }
+
+    /// Snappy, short playful pounce (used when catching a laser dot) so the pet immediately resumes chasing.
+    public mutating func triggerQuickPounce(towardX: CGFloat? = nil) {
+        if state == .sleeping {
+            wakeUp()
+        }
+        var dxVel: CGFloat = 0
+        if let targetX = towardX {
+            let delta = targetX - petCenter.x
+            if abs(delta) > 4 {
+                facing = delta >= 0 ? .right : .left
+                dxVel = max(-movementSpeed * 0.7, min(movementSpeed * 0.7, delta * 2.0))
+            }
+        }
+        state = .happy
+        stateTimer = 0
+        stateDuration = 0.38
+        velocity = CGVector(dx: dxVel, dy: 225)
+        squashY = 1.20
     }
 
     @discardableResult
@@ -448,10 +474,12 @@ public struct PetBehaviorEngine: Sendable {
         // Handle playful hop arc if airborne
         if position.y > supportY || velocity.dy > 0 {
             velocity.dy -= Self.gravity * fdt
+            position.x += velocity.dx * fdt
             position.y += velocity.dy * fdt
             if position.y <= supportY {
                 position.y = supportY
                 velocity.dy = 0
+                velocity.dx = 0
                 squashY = 0.84
             }
         }
@@ -460,6 +488,177 @@ public struct PetBehaviorEngine: Sendable {
             state = .idle
             stateTimer = 0
             stateDuration = 2.0
+        }
+    }
+
+    private mutating func stepChasingLaser(
+        dt: Double,
+        laserLocation: CGPoint,
+        support: CGRect?
+    ) {
+        let dx = laserLocation.x - petCenter.x
+        let desiredDir: CGFloat = dx >= 0 ? 1 : -1
+
+        // If perched on a shelf and laser is below OR horizontally off the shelf (and not directly leapable),
+        // hop down immediately so the pet can run across or climb a different shelf!
+        if let shelf = support {
+            let offShelfX = laserLocation.x < shelf.minX - 10 || laserLocation.x > shelf.maxX + 10
+            let belowShelf = laserLocation.y < position.y - 20
+            let leapableOverhead = abs(dx) <= petSize * 0.52
+                && laserLocation.y > position.y + petSize * 0.72
+                && laserLocation.y < position.y + petSize * 2.10
+            if belowShelf || (offShelfX && !leapableOverhead) {
+                triggerDropFromPerch(towardX: laserLocation.x)
+                return
+            }
+        }
+
+        // If laser is resting on a higher shelf, run to its edge and climb up!
+        if perchOnWindows,
+           laserLocation.y > position.y + petSize * 0.65,
+           let targetWindow = windowSupporting(point: laserLocation) {
+            let nearLeftEdge = abs(petCenter.x - targetWindow.minX) <= 65
+            let nearRightEdge = abs(petCenter.x - targetWindow.maxX) <= 65
+            let directlyUnderWindow = petCenter.x >= targetWindow.minX && petCenter.x <= targetWindow.maxX
+
+            if nearLeftEdge || nearRightEdge {
+                startClimbingWindow(targetWindow, fromLeftSide: nearLeftEdge)
+                return
+            } else if directlyUnderWindow {
+                let distLeft = abs(petCenter.x - targetWindow.minX)
+                let distRight = abs(petCenter.x - targetWindow.maxX)
+                let edgeDir: CGFloat = (distLeft <= distRight) ? -1 : 1
+                let edgeX = (edgeDir < 0) ? targetWindow.minX : targetWindow.maxX
+                if abs(petCenter.x - edgeX) <= 80 {
+                    startClimbingWindow(targetWindow, fromLeftSide: edgeDir < 0)
+                    return
+                }
+                state = .chasingCursor
+                let targetVx = edgeDir * movementSpeed * 1.55
+                velocity.dx = moveToward(velocity.dx, target: targetVx, maxDelta: Self.chaseAcceleration * 1.2 * CGFloat(dt))
+                velocity.dy = 0
+                facing = edgeDir > 0 ? .right : .left
+                position.x += velocity.dx * CGFloat(dt)
+                return
+            }
+        }
+
+        // Playful upward pounce if laser dot is hovering just overhead within leaping reach!
+        if abs(dx) <= petSize * 0.52,
+           laserLocation.y > position.y + petSize * 0.72,
+           laserLocation.y < position.y + petSize * 2.10 {
+            facing = desiredDir > 0 ? .right : .left
+            state = .happy
+            stateTimer = 0
+            stateDuration = 0.45
+            velocity = CGVector(dx: desiredDir * movementSpeed * 0.75, dy: 420)
+            squashY = 1.24
+            return
+        }
+
+        let stopDist = max(12, petSize * 0.14)
+        let minBoundX = support.map { max(screenBounds.minX, $0.minX) } ?? screenBounds.minX
+        let maxBoundX = support.map { min(maxX, max($0.minX, $0.maxX - petSize)) } ?? maxX
+        let blockedLeft = dx < 0 && position.x <= minBoundX + 0.5
+        let blockedRight = dx > 0 && position.x >= maxBoundX - 0.5
+        let fdt = CGFloat(dt)
+
+        if abs(dx) > stopDist && !blockedLeft && !blockedRight {
+            state = .chasingCursor
+            let distToStop = abs(dx) - stopDist
+            let easeFactor = min(1.0, max(0.35, distToStop / 36.0))
+            let targetVx = desiredDir * movementSpeed * 1.55 * easeFactor
+            let isReversing = velocity.dx * desiredDir < -15
+            let accel = isReversing ? Self.walkDeceleration * 2.4 : Self.chaseAcceleration * 1.25
+            velocity.dx = moveToward(velocity.dx, target: targetVx, maxDelta: accel * fdt)
+            velocity.dy = 0
+            if !isReversing || abs(velocity.dx) < 35 {
+                facing = desiredDir > 0 ? .right : .left
+            }
+            position.x += velocity.dx * fdt
+        } else {
+            facing = desiredDir > 0 ? .right : .left
+            velocity.dx = moveToward(velocity.dx, target: 0, maxDelta: Self.walkDeceleration * 2.0 * fdt)
+            velocity.dy = 0
+            if abs(velocity.dx) < 10 {
+                velocity.dx = 0
+                state = .idle
+            } else {
+                position.x += velocity.dx * fdt
+            }
+        }
+    }
+
+    private mutating func stepChasingBubble(
+        dt: Double,
+        bubbleLocation: CGPoint,
+        support: CGRect?
+    ) {
+        let dx = bubbleLocation.x - petCenter.x
+        let desiredDir: CGFloat = dx >= 0 ? 1 : -1
+
+        // If perched on a shelf and the bubble is below or horizontally off the shelf (not directly leapable),
+        // hop down to chase it!
+        if let shelf = support {
+            let offShelfX = bubbleLocation.x < shelf.minX - 10 || bubbleLocation.x > shelf.maxX + 10
+            let belowShelf = bubbleLocation.y < position.y - 20
+            let leapableOverhead = abs(dx) <= petSize * 0.65
+                && bubbleLocation.y > position.y + petSize * 0.55
+                && bubbleLocation.y < position.y + petSize * 2.45
+            if belowShelf || (offShelfX && !leapableOverhead) {
+                triggerDropFromPerch(towardX: bubbleLocation.x)
+                return
+            }
+        }
+
+        // Playful leap into the air to swat and pop an overhead floating bubble!
+        if abs(dx) <= petSize * 0.65,
+           bubbleLocation.y > position.y + petSize * 0.55,
+           bubbleLocation.y < position.y + petSize * 2.45 {
+            facing = desiredDir > 0 ? .right : .left
+            state = .happy
+            stateTimer = 0
+            stateDuration = 0.48
+            let neededRise = max(48, bubbleLocation.y - (position.y + petSize * 0.55))
+            let leapVy = min(560, max(360, sqrt(2.0 * Self.gravity * neededRise) * 1.05))
+            velocity = CGVector(dx: desiredDir * movementSpeed * 0.85, dy: leapVy)
+            squashY = 1.26
+            return
+        }
+
+        // If a bubble floats above a reachable shelf, climb up to chase it!
+        if perchOnWindows,
+           bubbleLocation.y > position.y + petSize * 0.90,
+           let targetWindow = windowSupporting(point: bubbleLocation) {
+            let nearLeftEdge = abs(petCenter.x - targetWindow.minX) <= 65
+            let nearRightEdge = abs(petCenter.x - targetWindow.maxX) <= 65
+            if nearLeftEdge || nearRightEdge {
+                startClimbingWindow(targetWindow, fromLeftSide: nearLeftEdge)
+                return
+            }
+        }
+
+        let minBoundX = support.map { max(screenBounds.minX, $0.minX) } ?? screenBounds.minX
+        let maxBoundX = support.map { min(maxX, max($0.minX, $0.maxX - petSize)) } ?? maxX
+        let blockedLeft = dx < 0 && position.x <= minBoundX + 0.5
+        let blockedRight = dx > 0 && position.x >= maxBoundX - 0.5
+        let fdt = CGFloat(dt)
+
+        if abs(dx) > max(14, petSize * 0.16) && !blockedLeft && !blockedRight {
+            state = .chasingCursor
+            let targetVx = desiredDir * movementSpeed * 1.42
+            let isReversing = velocity.dx * desiredDir < -15
+            let accel = isReversing ? Self.walkDeceleration * 2.0 : Self.chaseAcceleration
+            velocity.dx = moveToward(velocity.dx, target: targetVx, maxDelta: accel * fdt)
+            velocity.dy = 0
+            if !isReversing || abs(velocity.dx) < 35 {
+                facing = desiredDir > 0 ? .right : .left
+            }
+            position.x += velocity.dx * fdt
+        } else {
+            facing = desiredDir > 0 ? .right : .left
+            state = .idle
+            velocity = .zero
         }
     }
 

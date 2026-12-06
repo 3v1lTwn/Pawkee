@@ -73,10 +73,10 @@ final class LiveActivityManager {
             thumbnailPNG: thumbData
         )
         let state = PawkeeActivityAttributes.ContentState(
-            mood: "Playful",
+            mood: store.careState.moodLabel,
             statusText: "Exploring your screen",
             emoji: "🐾",
-            energy: 0.92
+            energy: store.careState.energy
         )
         let content = ActivityContent(state: state, staleDate: nil)
         do {
