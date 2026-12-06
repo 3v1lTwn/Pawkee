@@ -21,10 +21,14 @@ public struct PawkeeActivityAttributes: ActivityAttributes {
 
     public var petName: String
     public var petId: String
+    /// Compact transparent PNG thumbnail (~64-96px) so the user's real pet appears in Dynamic Island
+    /// even without a paid App Group entitlement!
+    public var thumbnailPNG: Data?
 
-    public init(petName: String, petId: String) {
+    public init(petName: String, petId: String, thumbnailPNG: Data? = nil) {
         self.petName = petName
         self.petId = petId
+        self.thumbnailPNG = thumbnailPNG
     }
 }
 #endif

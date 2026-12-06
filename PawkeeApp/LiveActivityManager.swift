@@ -3,6 +3,8 @@ import PawkeeCore
 
 #if os(iOS) && canImport(ActivityKit)
 import ActivityKit
+import CoreGraphics
+import UIKit
 
 @MainActor
 final class LiveActivityManager {
@@ -11,13 +13,18 @@ final class LiveActivityManager {
 
     var isActive: Bool { currentActivityID != nil }
 
-    func start(petName: String, petId: String) {
+    func start(profile: PetProfile, store: PawkeeStore) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         if currentActivityID != nil {
             update(mood: "Happy", statusText: "Roaming around", emoji: "🐾", energy: 0.9)
             return
         }
-        let attributes = PawkeeActivityAttributes(petName: petName, petId: petId)
+        let thumbData = makeCompactThumbnail(for: profile, store: store)
+        let attributes = PawkeeActivityAttributes(
+            petName: profile.name,
+            petId: profile.id.uuidString,
+            thumbnailPNG: thumbData
+        )
         let state = PawkeeActivityAttributes.ContentState(
             mood: "Playful",
             statusText: "Exploring your screen",
@@ -60,13 +67,25 @@ final class LiveActivityManager {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
+
+    /// ActivityKit enforces a ~4 KB payload limit for attributes, so we downscale the cutout to 44×44 PNG.
+    private func makeCompactThumbnail(for profile: PetProfile, store: PawkeeStore) -> Data? {
+        guard let cg = store.cgImage(for: profile, pose: .idle) else { return nil }
+        let targetSize = CGSize(width: 44, height: 44)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let uiImg = renderer.image { _ in
+            UIImage(cgImage: cg).draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let png = uiImg.pngData(), png.count <= 3400 else { return nil }
+        return png
+    }
 }
 #else
 @MainActor
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
     var isActive: Bool { false }
-    func start(petName: String, petId: String) {}
+    func start(profile: PetProfile, store: PawkeeStore) {}
     func update(mood: String, statusText: String, emoji: String, energy: Double) {}
     func stop() {}
 }

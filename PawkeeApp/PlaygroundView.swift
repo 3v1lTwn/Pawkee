@@ -105,13 +105,13 @@ final class PlaygroundSimulation {
         haptic(.soft)
     }
 
-    func toggleLiveActivity(for profile: PetProfile) {
+    func toggleLiveActivity(for profile: PetProfile, store: PawkeeStore) {
         #if os(iOS)
         if LiveActivityManager.shared.isActive {
             LiveActivityManager.shared.stop()
             liveActivityEnabled = false
         } else {
-            LiveActivityManager.shared.start(petName: profile.name, petId: profile.id.uuidString)
+            LiveActivityManager.shared.start(profile: profile, store: store)
             liveActivityEnabled = true
         }
         haptic(.medium)
@@ -476,7 +476,7 @@ struct PlaygroundView: View {
 
             #if os(iOS)
             Button {
-                sim.toggleLiveActivity(for: store.selectedProfile)
+                sim.toggleLiveActivity(for: store.selectedProfile, store: store)
             } label: {
                 Image(systemName: sim.liveActivityEnabled ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack")
                     .font(.subheadline.weight(.bold))

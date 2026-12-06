@@ -4,6 +4,7 @@ import SwiftUI
 import WidgetKit
 #if canImport(ActivityKit) && os(iOS)
 import ActivityKit
+import UIKit
 #endif
 
 struct PawkeeTimelineEntry: TimelineEntry {
@@ -50,28 +51,12 @@ struct PawkeeHomeWidgetView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.14, green: 0.12, blue: 0.24),
-                    Color(red: 0.26, green: 0.18, blue: 0.30)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            // Cozy wooden shelf strip at bottom
-            VStack {
-                Spacer()
-                Rectangle()
-                    .fill(Color(red: 0.52, green: 0.34, blue: 0.20).opacity(0.65))
-                    .frame(height: 18)
-            }
-
+            // Edge-to-edge layout — background is supplied via containerBackground so there is ZERO black border!
             if family == .systemMedium {
                 HStack(spacing: 14) {
-                    petAvatar(size: 86)
+                    petAvatar(size: 92)
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Text(entry.snapshot.emoji)
                             Text(entry.snapshot.petName)
                                 .font(.headline)
@@ -79,29 +64,42 @@ struct PawkeeHomeWidgetView: View {
                         }
                         Text(entry.snapshot.statusText)
                             .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.82))
-                        Text("Tap to play or float on screen")
+                            .foregroundStyle(.white.opacity(0.84))
+                        Text("Tap to play with your pet")
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(.white.opacity(0.58))
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
             } else {
                 VStack(spacing: 4) {
-                    petAvatar(size: 74)
+                    petAvatar(size: 76)
                     Text(entry.snapshot.petName)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                     Text(entry.snapshot.statusText)
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(.white.opacity(0.80))
                         .lineLimit(1)
                 }
-                .padding(8)
             }
         }
-        .containerBackground(.clear, for: .widget)
+        .containerBackground(for: .widget) {
+            ZStack(alignment: .bottom) {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.16, green: 0.13, blue: 0.24),
+                        Color(red: 0.28, green: 0.19, blue: 0.30)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Rectangle()
+                    .fill(Color(red: 0.48, green: 0.31, blue: 0.19).opacity(0.80))
+                    .frame(height: 18)
+            }
+        }
     }
 
     @ViewBuilder
@@ -112,8 +110,26 @@ struct PawkeeHomeWidgetView: View {
                 .scaledToFit()
                 .frame(width: size, height: size)
         } else {
-            Text(entry.snapshot.emoji)
-                .font(.system(size: size * 0.55))
+            // Crisp built-in Mochi vector badge instead of a dull grey paw
+            Canvas { ctx, sz in
+                let w = sz.width
+                let h = sz.height
+                let fur = Color(red: 0.96, green: 0.67, blue: 0.36)
+                let belly = Color(red: 1.0, green: 0.94, blue: 0.85)
+                let ink = Color(red: 0.22, green: 0.15, blue: 0.10)
+                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.18, y: h * 0.48, width: w * 0.56, height: h * 0.38)), with: .color(fur))
+                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.32, y: h * 0.60, width: w * 0.30, height: h * 0.22)), with: .color(belly))
+                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.36, y: h * 0.22, width: w * 0.44, height: h * 0.40)), with: .color(fur))
+                var earL = Path()
+                earL.move(to: CGPoint(x: w * 0.38, y: h * 0.34)); earL.addLine(to: CGPoint(x: w * 0.42, y: h * 0.10)); earL.addLine(to: CGPoint(x: w * 0.54, y: h * 0.26)); earL.closeSubpath()
+                ctx.fill(earL, with: .color(fur))
+                var earR = Path()
+                earR.move(to: CGPoint(x: w * 0.60, y: h * 0.26)); earR.addLine(to: CGPoint(x: w * 0.72, y: h * 0.10)); earR.addLine(to: CGPoint(x: w * 0.78, y: h * 0.34)); earR.closeSubpath()
+                ctx.fill(earR, with: .color(fur))
+                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.48, y: h * 0.36, width: w * 0.08, height: h * 0.09)), with: .color(ink))
+                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.65, y: h * 0.36, width: w * 0.08, height: h * 0.09)), with: .color(ink))
+            }
+            .frame(width: size, height: size)
         }
     }
 }
@@ -126,7 +142,7 @@ struct PawkeeHomeWidget: Widget {
             PawkeeHomeWidgetView(entry: entry)
         }
         .configurationDisplayName("Pawkee Companion")
-        .description("Keep your real pet right on your Home Screen.")
+        .description("Keep your pet right on your Home Screen.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -136,8 +152,7 @@ struct PawkeeLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PawkeeActivityAttributes.self) { context in
             HStack(spacing: 12) {
-                Text(context.state.emoji)
-                    .font(.title)
+                petThumb(context.attributes.thumbnailPNG, fallback: context.state.emoji, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(context.attributes.petName)
                         .font(.headline)
@@ -160,8 +175,7 @@ struct PawkeeLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text(context.state.emoji)
-                        .font(.title2)
+                    petThumb(context.attributes.thumbnailPNG, fallback: context.state.emoji, size: 36)
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.center) {
@@ -184,14 +198,27 @@ struct PawkeeLiveActivityWidget: Widget {
                         .padding(.horizontal, 8)
                 }
             } compactLeading: {
-                Text(context.state.emoji)
+                petThumb(context.attributes.thumbnailPNG, fallback: context.state.emoji, size: 22)
             } compactTrailing: {
                 Text(context.attributes.petName)
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
             } minimal: {
-                Text(context.state.emoji)
+                petThumb(context.attributes.thumbnailPNG, fallback: context.state.emoji, size: 20)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func petThumb(_ data: Data?, fallback: String, size: CGFloat) -> some View {
+        if let data, let uiImg = UIImage(data: data) {
+            Image(uiImage: uiImg)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+        } else {
+            Text(fallback)
+                .font(.system(size: size * 0.72))
         }
     }
 }
