@@ -1,0 +1,309 @@
+import CoreGraphics
+import Testing
+@testable import PawkeeCore
+
+@Suite("PetBehaviorEngine Tests")
+struct PetBehaviorEngineTests {
+    let defaultBounds = CGRect(x: 0, y: 40, width: 1440, height: 860)
+
+    @Test("Starts grounded and centered within screen bounds")
+    func initialPlacement() {
+        let engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 120)
+        #expect(engine.position.y == defaultBounds.minY)
+        #expect(engine.position.x >= defaultBounds.minX)
+        #expect(engine.position.x <= engine.maxX)
+        #expect(engine.state == .idle)
+    }
+
+    @Test("Roam mode transitions to walking and remains within bounds")
+    func roamTransitionsAndClamps() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 128,
+            behaviorMode: .roam,
+            movementSpeed: 150,
+            seed: 42
+        )
+
+        var sawWalking = false
+        for _ in 0..<240 {
+            engine.step(dt: 0.05)
+            if engine.state == .walking {
+                sawWalking = true
+            }
+            #expect(engine.position.x >= defaultBounds.minX)
+            #expect(engine.position.x <= engine.maxX)
+            #expect(engine.position.y == defaultBounds.minY)
+        }
+        #expect(sawWalking)
+    }
+
+    @Test("Follow mouse mode chases cursor and stops at stop distance")
+    func followMouseBehavior() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 100,
+            behaviorMode: .followMouse,
+            movementSpeed: 120
+        )
+
+        let targetCursor = CGPoint(x: 1200, y: 200)
+        let startX = engine.position.x
+
+        for _ in 0..<120 {
+            engine.step(dt: 0.05, cursorLocation: targetCursor)
+        }
+
+        #expect(engine.position.x > startX)
+        #expect(abs(engine.petCenter.x - targetCursor.x) <= PetBehaviorEngine.cursorStopDistance + 15)
+        #expect(engine.state == .idle)
+        #expect(engine.facing == .right)
+    }
+
+    @Test("Stay put mode does not move horizontally but faces cursor")
+    func stayPutBehavior() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 100,
+            behaviorMode: .stayPut
+        )
+        let initialX = engine.position.x
+
+        engine.step(dt: 0.05, cursorLocation: CGPoint(x: 10, y: 200))
+        #expect(engine.position.x == initialX)
+        #expect(engine.facing == .left)
+
+        engine.step(dt: 0.05, cursorLocation: CGPoint(x: 1300, y: 200))
+        #expect(engine.position.x == initialX)
+        #expect(engine.facing == .right)
+    }
+
+    @Test("Click wakes sleeping pet, hops, and emits clicked + heart events")
+    func clickInteraction() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        engine.toggleSleep()
+        #expect(engine.state == .sleeping)
+
+        let events = engine.handleClick()
+        #expect(events.contains(.clicked))
+        #expect(events.contains(.heart))
+        #expect(engine.state == .happy)
+        #expect(engine.velocity.dy > 0)
+
+        // Advance simulation until hop lands and happy state finishes
+        for _ in 0..<60 {
+            engine.step(dt: 0.05)
+        }
+        #expect(engine.position.y == defaultBounds.minY)
+        #expect(engine.state == .idle)
+    }
+
+    @Test("Petting wakes sleeping pet and emits heart event")
+    func pettingInteraction() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        engine.toggleSleep()
+
+        let events = engine.handlePetted()
+        #expect(events == [.heart])
+        #expect(engine.state == .happy)
+    }
+
+    @Test("Drag and release above floor triggers gravity fall and landing event")
+    func dragAndFallPhysics() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        engine.beginDrag()
+        #expect(engine.state == .dragged)
+
+        engine.updateDrag(to: CGPoint(x: 500, y: 400), dt: 0.05)
+        #expect(engine.position.y == 400)
+
+        engine.endDrag()
+        #expect(engine.state == .falling)
+
+        var landed = false
+        for _ in 0..<120 {
+            let events = engine.step(dt: 0.03)
+            if events.contains(.landed) {
+                landed = true
+                break
+            }
+        }
+
+        #expect(landed)
+        #expect(engine.position.y == defaultBounds.minY)
+        #expect(engine.state == .idle)
+    }
+
+    @Test("Handles invalid dt and extreme screen bounds without NaN or crashes")
+    func edgeCases() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 128)
+        let before = engine.position
+
+        #expect(engine.step(dt: 0).isEmpty)
+        #expect(engine.step(dt: -1.0).isEmpty)
+        #expect(engine.step(dt: .nan).isEmpty)
+        #expect(engine.step(dt: .infinity).isEmpty)
+        #expect(engine.position == before)
+
+        // Screen smaller than pet size should clamp safely without crashing
+        engine.screenBounds = CGRect(x: 100, y: 50, width: 40, height: 40)
+        engine.step(dt: 0.05)
+        #expect(engine.position.x.isFinite)
+        #expect(engine.position.y.isFinite)
+    }
+
+    @Test("Holding pet stationary during drag decays stale toss velocity before release")
+    func dragPauseDecaysVelocity() {
+        var engine = PetBehaviorEngine(screenBounds: defaultBounds, petSize: 100)
+        engine.beginDrag()
+        // Fast drag to the right and upward
+        engine.updateDrag(to: CGPoint(x: 500, y: 300), dt: 0.02)
+        engine.updateDrag(to: CGPoint(x: 560, y: 340), dt: 0.02)
+        #expect(engine.velocity.dx > 200)
+
+        // Hold stationary in mid-air for 0.4s without moving mouse
+        for _ in 0..<24 {
+            engine.step(dt: 1.0 / 60.0)
+        }
+        #expect(abs(engine.velocity.dx) < 10)
+        #expect(abs(engine.velocity.dy) < 10)
+
+        let releaseX = engine.position.x
+        engine.endDrag()
+        #expect(engine.state == .falling)
+
+        // Should fall nearly straight down rather than launching sideways
+        var landed = false
+        for _ in 0..<120 {
+            let events = engine.step(dt: 0.02)
+            if events.contains(.landed) {
+                landed = true
+                break
+            }
+        }
+        #expect(landed)
+        #expect(abs(engine.position.x - releaseX) < 10)
+        #expect(engine.position.y == defaultBounds.minY)
+    }
+
+    @Test("Follow mouse mode stops idling instead of running against screen edge for large pets")
+    func followMouseStopsAtScreenEdge() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 220,
+            behaviorMode: .followMouse,
+            movementSpeed: 150
+        )
+
+        // Put cursor at the extreme left edge where petCenter (x=110) cannot get within 65pt
+        let edgeCursor = CGPoint(x: 5, y: 200)
+        for _ in 0..<180 {
+            engine.step(dt: 0.05, cursorLocation: edgeCursor)
+        }
+
+        #expect(engine.position.x == defaultBounds.minX)
+        #expect(engine.state == .idle)
+        #expect(engine.velocity.dx == 0)
+    }
+
+    @Test("Locomotion accelerates smoothly and advances gaitPhase strictly with horizontal distance")
+    func smoothAccelerationAndDistanceDrivenGait() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 120,
+            behaviorMode: .followMouse,
+            movementSpeed: 140
+        )
+
+        let startX = engine.position.x
+        let farRightCursor = CGPoint(x: 1350, y: 120)
+
+        // First 60Hz tick: should accelerate gradually rather than snapping immediately to full speed
+        engine.step(dt: 1.0 / 60.0, cursorLocation: farRightCursor)
+        #expect(engine.state == .chasingCursor)
+        #expect(engine.velocity.dx > 0)
+        #expect(engine.velocity.dx < 30)
+
+        // Advance 0.5s — should build up speed and advance gaitPhase proportionally to distance
+        for _ in 0..<30 {
+            engine.step(dt: 1.0 / 60.0, cursorLocation: farRightCursor)
+        }
+        let movedDistance = engine.position.x - startX
+        #expect(movedDistance > 30)
+        #expect(engine.gaitPhase > 0.25)
+        #expect(engine.speedRatio > 0.8)
+
+        // Switching to stayPut stops gaitPhase from advancing while idle
+        let gaitBeforeIdle = engine.gaitPhase
+        engine.behaviorMode = .stayPut
+        for _ in 0..<20 {
+            engine.step(dt: 1.0 / 60.0, cursorLocation: farRightCursor)
+        }
+        #expect(engine.gaitPhase == gaitBeforeIdle)
+        #expect(engine.speedRatio < 0.05)
+    }
+
+    @Test("Turning around interpolates turnProgress smoothly from +1 to -1")
+    func smoothTurnAround() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 100,
+            behaviorMode: .stayPut
+        )
+        #expect(engine.facing == .right)
+        #expect(engine.turnProgress == 1.0)
+
+        // Put cursor to the left
+        engine.step(dt: 1.0 / 60.0, cursorLocation: CGPoint(x: 10, y: 100))
+        #expect(engine.facing == .left)
+        // Smooth turn should be mid-transition on the first frame, not instantaneously -1
+        #expect(engine.turnProgress < 1.0)
+        #expect(engine.turnProgress > -1.0)
+
+        for _ in 0..<20 {
+            engine.step(dt: 1.0 / 60.0, cursorLocation: CGPoint(x: 10, y: 100))
+        }
+        #expect(engine.turnProgress == -1.0)
+    }
+
+    @Test("Fast direction reversal brakes before turning and never moonwalks backwards")
+    func fastReversalNeverMoonwalks() {
+        var engine = PetBehaviorEngine(
+            screenBounds: defaultBounds,
+            petSize: 120,
+            behaviorMode: .followMouse,
+            movementSpeed: 160
+        )
+
+        // Build high rightward velocity
+        let farRight = CGPoint(x: 1380, y: 100)
+        for _ in 0..<45 {
+            engine.step(dt: 1.0 / 60.0, cursorLocation: farRight)
+        }
+        #expect(engine.velocity.dx > 150)
+        #expect(engine.facing == .right)
+
+        // Suddenly move cursor to far left
+        let farLeft = CGPoint(x: 20, y: 100)
+        for _ in 0..<60 {
+            let prevX = engine.position.x
+            let prevGait = engine.gaitPhase
+            engine.step(dt: 1.0 / 60.0, cursorLocation: farLeft)
+            let dx = engine.position.x - prevX
+            let facingSign: CGFloat = engine.facing == .right ? 1 : -1
+
+            // Never face left while still sliding rapidly to the right
+            if engine.velocity.dx > 40 {
+                #expect(engine.facing == .right)
+            }
+            // Never advance gaitPhase while moving opposite to facing direction
+            if dx * facingSign < -0.01 {
+                #expect(engine.gaitPhase == prevGait)
+            }
+        }
+
+        // After braking and turning, should be chasing left cleanly
+        #expect(engine.facing == .left)
+        #expect(engine.velocity.dx < -100)
+    }
+}

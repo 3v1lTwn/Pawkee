@@ -1,0 +1,422 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* PawkeeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000010000000000000001 /* PawkeeApp.swift */; };
+		A10000020000000000000001 /* PawkeeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000020000000000000001 /* PawkeeStore.swift */; };
+		A10000030000000000000001 /* PlaygroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000030000000000000001 /* PlaygroundView.swift */; };
+		A10000040000000000000001 /* StudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000040000000000000001 /* StudioView.swift */; };
+		A10000050000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* SettingsView.swift */; };
+		A10000060000000000000001 /* MochiRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000060000000000000001 /* MochiRenderer.swift */; };
+		A10000070000000000000001 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* LiveActivityManager.swift */; };
+		A10000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* Assets.xcassets */; };
+		A10000090000000000000001 /* PawkeeCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000001 /* PawkeeCore */; };
+		A10000100000000000000001 /* PawkeeWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000100000000000000001 /* PawkeeWidget.swift */; };
+		A10000110000000000000001 /* PawkeeCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000020000000000000001 /* PawkeeCore */; };
+		A10000120000000000000001 /* PawkeeWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F10000210000000000000001 /* PawkeeWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = R10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T10000020000000000000001;
+			remoteInfo = PawkeeWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B10000050000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000120000000000000001 /* PawkeeWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F10000010000000000000001 /* PawkeeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawkeeApp.swift; sourceTree = "<group>"; };
+		F10000020000000000000001 /* PawkeeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawkeeStore.swift; sourceTree = "<group>"; };
+		F10000030000000000000001 /* PlaygroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaygroundView.swift; sourceTree = "<group>"; };
+		F10000040000000000000001 /* StudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioView.swift; sourceTree = "<group>"; };
+		F10000050000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		F10000060000000000000001 /* MochiRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MochiRenderer.swift; sourceTree = "<group>"; };
+		F10000070000000000000001 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
+		F10000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F10000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F10000100000000000000001 /* PawkeeWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawkeeWidget.swift; sourceTree = "<group>"; };
+		F10000110000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F10000200000000000000001 /* Pawkee.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pawkee.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000210000000000000001 /* PawkeeWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PawkeeWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B10000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000090000000000000001 /* PawkeeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000070000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000110000000000000001 /* PawkeeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G10000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000020000000000000001 /* PawkeeApp */,
+				G10000030000000000000001 /* PawkeeWidget */,
+				G10000040000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000020000000000000001 /* PawkeeApp */ = {
+			isa = PBXGroup;
+			children = (
+				F10000010000000000000001 /* PawkeeApp.swift */,
+				F10000020000000000000001 /* PawkeeStore.swift */,
+				F10000030000000000000001 /* PlaygroundView.swift */,
+				F10000040000000000000001 /* StudioView.swift */,
+				F10000050000000000000001 /* SettingsView.swift */,
+				F10000060000000000000001 /* MochiRenderer.swift */,
+				F10000070000000000000001 /* LiveActivityManager.swift */,
+				F10000080000000000000001 /* Assets.xcassets */,
+				F10000090000000000000001 /* Info.plist */,
+			);
+			path = PawkeeApp;
+			sourceTree = "<group>";
+		};
+		G10000030000000000000001 /* PawkeeWidget */ = {
+			isa = PBXGroup;
+			children = (
+				F10000100000000000000001 /* PawkeeWidget.swift */,
+				F10000110000000000000001 /* Info.plist */,
+			);
+			path = PawkeeWidget;
+			sourceTree = "<group>";
+		};
+		G10000040000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F10000200000000000000001 /* Pawkee.app */,
+				F10000210000000000000001 /* PawkeeWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000010000000000000001 /* Pawkee */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000020000000000000001 /* Build configuration list for PBXNativeTarget "Pawkee" */;
+			buildPhases = (
+				B10000010000000000000001 /* Sources */,
+				B10000020000000000000001 /* Frameworks */,
+				B10000030000000000000001 /* Resources */,
+				B10000050000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D10000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = Pawkee;
+			packageProductDependencies = (
+				P10000010000000000000001 /* PawkeeCore */,
+			);
+			productName = Pawkee;
+			productReference = F10000200000000000000001 /* Pawkee.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T10000020000000000000001 /* PawkeeWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000030000000000000001 /* Build configuration list for PBXNativeTarget "PawkeeWidget" */;
+			buildPhases = (
+				B10000060000000000000001 /* Sources */,
+				B10000070000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PawkeeWidget;
+			packageProductDependencies = (
+				P10000020000000000000001 /* PawkeeCore */,
+			);
+			productName = PawkeeWidget;
+			productReference = F10000210000000000000001 /* PawkeeWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		R10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = L10000010000000000000001 /* Build configuration list for PBXProject "Pawkee" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G10000010000000000000001;
+			packageReferences = (
+				X10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/PawkeeCore" */,
+			);
+			productRefGroup = G10000040000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000010000000000000001 /* Pawkee */,
+				T10000020000000000000001 /* PawkeeWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B10000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000080000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* PawkeeApp.swift in Sources */,
+				A10000020000000000000001 /* PawkeeStore.swift in Sources */,
+				A10000030000000000000001 /* PlaygroundView.swift in Sources */,
+				A10000040000000000000001 /* StudioView.swift in Sources */,
+				A10000050000000000000001 /* SettingsView.swift in Sources */,
+				A10000060000000000000001 /* MochiRenderer.swift in Sources */,
+				A10000070000000000000001 /* LiveActivityManager.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000060000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000100000000000000001 /* PawkeeWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D10000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T10000020000000000000001 /* PawkeeWidget */;
+			targetProxy = C10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		E10000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		E10000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		E10000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PawkeeApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.3v1ltwn.pawkee;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E10000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PawkeeApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.3v1ltwn.pawkee;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E10000050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PawkeeWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.3v1ltwn.pawkee.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E10000060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PawkeeWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.3v1ltwn.pawkee.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L10000010000000000000001 /* Build configuration list for PBXProject "Pawkee" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E10000010000000000000001 /* Debug */,
+				E10000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L10000020000000000000001 /* Build configuration list for PBXNativeTarget "Pawkee" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E10000030000000000000001 /* Debug */,
+				E10000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L10000030000000000000001 /* Build configuration list for PBXNativeTarget "PawkeeWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E10000050000000000000001 /* Debug */,
+				E10000060000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		X10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/PawkeeCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/PawkeeCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P10000010000000000000001 /* PawkeeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = X10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/PawkeeCore" */;
+			productName = PawkeeCore;
+		};
+		P10000020000000000000001 /* PawkeeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = X10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/PawkeeCore" */;
+			productName = PawkeeCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = R10000010000000000000001 /* Project object */;
+}

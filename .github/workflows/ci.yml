@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run PawkeeCore unit tests
+        working-directory: Packages/PawkeeCore
+        run: swift test
+
+      - name: Build Universal App (macOS)
+        run: xcodebuild -project Pawkee.xcodeproj -scheme Pawkee -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build Universal App (iOS Simulator)
+        run: xcodebuild -project Pawkee.xcodeproj -scheme Pawkee -sdk iphonesimulator -arch arm64 CODE_SIGNING_ALLOWED=NO build
