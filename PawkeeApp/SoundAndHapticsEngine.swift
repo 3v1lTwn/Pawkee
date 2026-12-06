@@ -175,22 +175,28 @@ final class SoundAndHapticsEngine {
     // MARK: - Private CoreHaptics Setup
 
     #if os(iOS)
+    /// Installed from a nonisolated context so Swift 6 does not insert a main-queue assertion
+    /// on CoreHaptics background XPC callbacks.
+    nonisolated private static func installHapticHandlers(on engine: CHHapticEngine, owner: SoundAndHapticsEngine) {
+        engine.stoppedHandler = { [weak owner] _ in
+            Task { @MainActor [weak owner] in
+                owner?.hapticEngineStarted = false
+            }
+        }
+        engine.resetHandler = { [weak owner] in
+            Task { @MainActor [weak owner] in
+                owner?.hapticEngineStarted = false
+            }
+        }
+    }
+
     private func ensureHapticEngine() -> CHHapticEngine? {
         if hapticEngine == nil {
             do {
                 let created = try CHHapticEngine()
                 created.playsHapticsOnly = true
                 created.isAutoShutdownEnabled = true
-                created.stoppedHandler = { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.hapticEngineStarted = false
-                    }
-                }
-                created.resetHandler = { [weak self] in
-                    Task { @MainActor [weak self] in
-                        self?.hapticEngineStarted = false
-                    }
-                }
+                Self.installHapticHandlers(on: created, owner: self)
                 hapticEngine = created
             } catch {
                 return nil

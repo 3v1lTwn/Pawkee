@@ -45,10 +45,8 @@ private struct CameraPreviewRepresentable: UIViewRepresentable {
         view.previewLayer.session = context.coordinator.session
         view.updateVideoRotation()
         context.coordinator.startIfAuthorized { message in
-            Task { @MainActor in
-                statusMessage = message
-                view.updateVideoRotation()
-            }
+            statusMessage = message
+            view.updateVideoRotation()
         }
         return view
     }
@@ -104,22 +102,27 @@ private final class CameraSessionController: @unchecked Sendable {
     private var isConfigured = false
     private var isStopped = false
 
-    func startIfAuthorized(onStatus: @escaping @Sendable (String?) -> Void) {
+    func startIfAuthorized(onStatus: @escaping @MainActor (String?) -> Void) {
+        let deliver: @Sendable (String?) -> Void = { message in
+            Task { @MainActor in
+                onStatus(message)
+            }
+        }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            configureAndStart(onStatus: onStatus)
+            configureAndStart(onStatus: deliver)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 if granted {
-                    self?.configureAndStart(onStatus: onStatus)
+                    self?.configureAndStart(onStatus: deliver)
                 } else {
-                    onStatus("Camera access is off. Enable Camera in Settings to use Photo Booth mode.")
+                    deliver("Camera access is off. Enable Camera in Settings to use Photo Booth mode.")
                 }
             }
         case .denied, .restricted:
-            onStatus("Camera access is off. Enable Camera in Settings to use Photo Booth mode.")
+            deliver("Camera access is off. Enable Camera in Settings to use Photo Booth mode.")
         @unknown default:
-            onStatus("Camera unavailable on this device.")
+            deliver("Camera unavailable on this device.")
         }
     }
 

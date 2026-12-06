@@ -14,14 +14,6 @@ final class MotionController {
     var onShake: (@MainActor () -> Void)?
 
     private let manager = CMMotionManager()
-    private let queue: OperationQueue = {
-        let q = OperationQueue()
-        q.name = "com.3v1ltwn.pawkee.motion"
-        q.maxConcurrentOperationCount = 1
-        q.qualityOfService = .userInteractive
-        return q
-    }()
-
     private var isRunning = false
     private var lastShakeTime: TimeInterval = 0
 
@@ -34,17 +26,14 @@ final class MotionController {
         guard manager.isDeviceMotionAvailable else { return }
         isRunning = true
         manager.deviceMotionUpdateInterval = 1.0 / 30.0
-        manager.startDeviceMotionUpdates(to: queue) { [weak self] motion, _ in
-            guard let motion else { return }
+        // Deliver directly on OperationQueue.main so Swift 6 @MainActor isolation is guaranteed with zero thread hops.
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let motion, let self else { return }
             let gx = motion.gravity.x
             let gy = motion.gravity.y
             let ua = motion.userAcceleration
             let accelMag = sqrt(ua.x * ua.x + ua.y * ua.y + ua.z * ua.z)
-            let timestamp = motion.timestamp
-
-            Task { @MainActor [weak self] in
-                self?.processSample(gravityX: gx, gravityY: gy, userAccelMagnitude: accelMag, timestamp: timestamp)
-            }
+            self.processSample(gravityX: gx, gravityY: gy, userAccelMagnitude: accelMag, timestamp: motion.timestamp)
         }
     }
 
