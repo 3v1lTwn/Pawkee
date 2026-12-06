@@ -2,6 +2,7 @@ import PawkeeCore
 import PhotosUI
 import SwiftUI
 #if os(iOS)
+import AVFoundation
 import UIKit
 #endif
 
@@ -46,6 +47,9 @@ final class PlaygroundSimulation {
     @ObservationIgnored var primaryPetID: UUID = PetProfile.builtInDefaultID
     @ObservationIgnored var screenBounds: CGRect
     @ObservationIgnored var perchSurfaces: [CGRect] = []
+    @ObservationIgnored var detectedCameraSurfaces: [DetectedCameraSurface] = []
+    @ObservationIgnored private var isCameraSurfaceMode = false
+    @ObservationIgnored private var previousHandRects: [String: CGRect] = [:]
     @ObservationIgnored var activeToy: PetToyEngine?
     @ObservationIgnored var particles: [FloatingParticle] = []
     @ObservationIgnored var bubbles: [FloatingBubble] = []
@@ -198,21 +202,76 @@ final class PlaygroundSimulation {
         }
     }
 
+    private func virtualShelves(for size: CGSize) -> [CGRect] {
+        // Two staggered cozy wooden shelves for Living Mode leaping & climbing
+        let shelfW = min(size.width * 0.46, 210)
+        let leftShelf = CGRect(x: 18, y: size.height * 0.27, width: shelfW, height: 20)
+        let rightShelf = CGRect(x: max(18, size.width - shelfW - 18), y: size.height * 0.50, width: shelfW, height: 20)
+        return [leftShelf, rightShelf]
+    }
+
+    func setCameraSurfaceMode(_ enabled: Bool) {
+        guard isCameraSurfaceMode != enabled else { return }
+        isCameraSurfaceMode = enabled
+        detectedCameraSurfaces.removeAll()
+        previousHandRects.removeAll()
+        let nextSurfaces = enabled ? [] : virtualShelves(for: screenBounds.size)
+        perchSurfaces = nextSurfaces
+        for id in activePetIDs {
+            engines[id]?.perchSurfaces = nextSurfaces
+        }
+        activeToy?.perchSurfaces = nextSurfaces
+    }
+
+    func updateCameraSurfaces(_ surfaces: [DetectedCameraSurface]) {
+        guard isCameraSurfaceMode else { return }
+
+        // Gently carry any pet currently perched on a moving open palm
+        var nextHandRects: [String: CGRect] = [:]
+        for surface in surfaces where surface.kind == .hand {
+            nextHandRects[surface.id] = surface.rect
+            if let prevRect = previousHandRects[surface.id] {
+                let dx = surface.rect.midX - prevRect.midX
+                let dy = surface.rect.maxY - prevRect.maxY
+                if hypot(dx, dy) > 0.4 && hypot(dx, dy) < 80 {
+                    for id in activePetIDs where id != draggedPetID {
+                        guard var eng = engines[id] else { continue }
+                        let standingOnPrevHand =
+                            abs(eng.position.y - prevRect.maxY) <= 12 &&
+                            eng.petCenter.x >= prevRect.minX - 12 &&
+                            eng.petCenter.x <= prevRect.maxX + 12
+                        if standingOnPrevHand {
+                            let newX = max(screenBounds.minX, min(screenBounds.maxX - eng.petSize, eng.position.x + dx))
+                            let newY = max(screenBounds.minY, min(screenBounds.maxY - eng.petSize, eng.position.y + dy))
+                            eng.setPosition(CGPoint(x: newX, y: newY))
+                            engines[id] = eng
+                        }
+                    }
+                }
+            }
+        }
+        previousHandRects = nextHandRects
+
+        detectedCameraSurfaces = surfaces
+        let rects = surfaces.map(\.rect)
+        perchSurfaces = rects
+        for id in activePetIDs {
+            engines[id]?.perchSurfaces = rects
+        }
+        activeToy?.perchSurfaces = rects
+    }
+
     func updateBounds(_ size: CGSize) {
         guard size.width > 120, size.height > 180 else { return }
         let rect = CGRect(origin: .zero, size: size)
         screenBounds = rect
 
-        // Two staggered cozy wooden shelves for Living Mode leaping & climbing
-        let shelfW = min(size.width * 0.46, 210)
-        let leftShelf = CGRect(x: 18, y: size.height * 0.27, width: shelfW, height: 20)
-        let rightShelf = CGRect(x: max(18, size.width - shelfW - 18), y: size.height * 0.50, width: shelfW, height: 20)
-        let shelves = [leftShelf, rightShelf]
-        perchSurfaces = shelves
+        let surfaces = isCameraSurfaceMode ? detectedCameraSurfaces.map(\.rect) : virtualShelves(for: size)
+        perchSurfaces = surfaces
 
         for id in activePetIDs {
             engines[id]?.screenBounds = rect
-            engines[id]?.perchSurfaces = shelves
+            engines[id]?.perchSurfaces = surfaces
         }
         if !hasAppliedRealBounds {
             hasAppliedRealBounds = true
@@ -231,7 +290,7 @@ final class PlaygroundSimulation {
             }
         }
         activeToy?.screenBounds = rect
-        activeToy?.perchSurfaces = shelves
+        activeToy?.perchSurfaces = surfaces
     }
 
     func spawnToy(_ kind: PetToyKind) {
@@ -1031,6 +1090,8 @@ struct PlaygroundView: View {
     #if os(iOS)
     @State private var isCameraMode = false
     @State private var isPlaygroundVisible = true
+    @State private var cameraPosition: AVCaptureDevice.Position = .back
+    @State private var showCameraGuides = true
     @State private var motionController = MotionController()
     #endif
 
@@ -1044,10 +1105,9 @@ struct PlaygroundView: View {
 
     var body: some View {
         ZStack {
-            // Optional live camera Photo Booth OR user wallpaper behind the interactive canvas
-            #if os(iOS)
-            if isCameraMode && isPlaygroundVisible {
-                CameraBackdropView()
+            // User wallpaper behind the interactive canvas (when not in live Camera mode)
+            if isLiveCameraActive {
+                Color.black.ignoresSafeArea()
             } else if let customWallpaper {
                 customWallpaper
                     .resizable()
@@ -1055,19 +1115,20 @@ struct PlaygroundView: View {
                     .ignoresSafeArea()
                     .overlay(Color.black.opacity(0.18))
             }
-            #else
-            if let customWallpaper {
-                customWallpaper
-                    .resizable()
-                    .scaledToFill()
-                    .ignoresSafeArea()
-                    .overlay(Color.black.opacity(0.18))
-            }
-            #endif
 
             // VStack guarantees the pet floor is ALWAYS cleanly above the bottom action dock!
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
+                    // Live Camera sits inside the exact same viewport as the Canvas so detected
+                    // palms & tabletops align 1:1 pixel-for-pixel with the pets!
+                    #if os(iOS)
+                    if isLiveCameraActive {
+                        CameraBackdropView(cameraPosition: cameraPosition) { surfaces in
+                            sim.updateCameraSurfaces(surfaces)
+                        }
+                    }
+                    #endif
+
                     GeometryReader { geo in
                         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                             Canvas { ctx, size in
@@ -1075,7 +1136,15 @@ struct PlaygroundView: View {
                                 if !isLiveCameraActive && customWallpaper == nil {
                                     drawRoomBackdrop(in: &ctx, size: size, theme: theme)
                                 }
-                                drawShelves(in: &ctx, size: size, shelves: sim.perchSurfaces, theme: theme, isCameraMode: isLiveCameraActive)
+                                if isLiveCameraActive {
+                                    #if os(iOS)
+                                    if showCameraGuides {
+                                        drawCameraSurfaceGuides(in: &ctx, size: size, surfaces: sim.detectedCameraSurfaces)
+                                    }
+                                    #endif
+                                } else {
+                                    drawShelves(in: &ctx, size: size, shelves: sim.perchSurfaces, theme: theme, isCameraMode: false)
+                                }
 
                                 if let toy = sim.activeToy, toy.isActive {
                                     PawkeeRenderer.drawToy(in: &ctx, toy: toy, viewHeight: size.height)
@@ -1126,6 +1195,7 @@ struct PlaygroundView: View {
                             consumePendingToggleSleepIfNeeded()
                             #if os(iOS)
                             isPlaygroundVisible = true
+                            sim.setCameraSurfaceMode(isLiveCameraActive)
                             motionController.onShake = {
                                 sim.handleShake(settings: store.settings)
                             }
@@ -1137,8 +1207,12 @@ struct PlaygroundView: View {
                         .onDisappear {
                             #if os(iOS)
                             isPlaygroundVisible = false
+                            sim.setCameraSurfaceMode(false)
                             motionController.stop()
                             #endif
+                        }
+                        .onChange(of: isLiveCameraActive) { _, active in
+                            sim.setCameraSurfaceMode(active)
                         }
                         .onChange(of: geo.size) { _, newSize in
                             sim.updateBounds(newSize)
@@ -1299,6 +1373,39 @@ struct PlaygroundView: View {
             Spacer()
 
             #if os(iOS)
+            if isCameraMode {
+                // Flip Front / Back Camera
+                Button {
+                    cameraPosition = (cameraPosition == .back) ? .front : .back
+                    SoundAndHapticsEngine.shared.playImpact(.light)
+                } label: {
+                    Image(systemName: "camera.rotate.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Switch Front or Back Camera")
+
+                // Toggle Real-World Surface Guide Lines
+                Button {
+                    showCameraGuides.toggle()
+                    SoundAndHapticsEngine.shared.playImpact(.soft)
+                } label: {
+                    Image(systemName: "viewfinder")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(showCameraGuides ? .white : .primary)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            showCameraGuides ? AnyShapeStyle(Color.orange.opacity(0.85)) : AnyShapeStyle(.ultraThinMaterial),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showCameraGuides ? "Hide Surface Guides" : "Show Surface Guides")
+            }
+
             // Offline Live Camera Photo Booth Toggle
             Button {
                 isCameraMode.toggle()
@@ -1775,6 +1882,62 @@ struct PlaygroundView: View {
                 endPoint: CGPoint(x: 0, y: floorRect.maxY)
             )
         )
+    }
+
+    private func drawCameraSurfaceGuides(
+        in ctx: inout GraphicsContext,
+        size: CGSize,
+        surfaces: [DetectedCameraSurface]
+    ) {
+        for surface in surfaces {
+            let topY = size.height - surface.rect.maxY
+            let barHeight: CGFloat = surface.kind == .hand ? 6 : 4
+            let barRect = CGRect(x: surface.rect.minX, y: topY, width: surface.rect.width, height: barHeight)
+            let pill = Path(roundedRect: barRect, cornerRadius: barHeight * 0.5)
+
+            switch surface.kind {
+            case .hand:
+                // Soft warm golden glow on open palm so the user sees their pet's landing spot
+                let glowRect = barRect.insetBy(dx: -4, dy: -4)
+                ctx.fill(
+                    Path(roundedRect: glowRect, cornerRadius: 8),
+                    with: .color(Color.yellow.opacity(0.22))
+                )
+                ctx.fill(
+                    pill,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.orange.opacity(0.75),
+                            Color.yellow.opacity(0.90),
+                            Color.orange.opacity(0.75)
+                        ]),
+                        startPoint: CGPoint(x: barRect.minX, y: barRect.midY),
+                        endPoint: CGPoint(x: barRect.maxX, y: barRect.midY)
+                    )
+                )
+                let badgePos = CGPoint(x: min(size.width - 14, barRect.minX + 12), y: max(12, topY - 11))
+                ctx.draw(Text("✋").font(.system(size: 13)), at: badgePos)
+
+            case .plane:
+                // Subtle translucent edge highlight for detected coffee tables / desks / ledges
+                ctx.fill(
+                    Path(roundedRect: barRect.offsetBy(dx: 0, dy: 2), cornerRadius: 3),
+                    with: .color(.black.opacity(0.22))
+                )
+                ctx.fill(
+                    pill,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.18),
+                            Color.white.opacity(0.58),
+                            Color.white.opacity(0.18)
+                        ]),
+                        startPoint: CGPoint(x: barRect.minX, y: barRect.midY),
+                        endPoint: CGPoint(x: barRect.maxX, y: barRect.midY)
+                    )
+                )
+            }
+        }
     }
 
     private func drawShelves(in ctx: inout GraphicsContext, size: CGSize, shelves: [CGRect], theme: RoomTheme, isCameraMode: Bool) {
