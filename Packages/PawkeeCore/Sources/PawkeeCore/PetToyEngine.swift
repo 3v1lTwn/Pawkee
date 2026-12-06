@@ -173,25 +173,37 @@ public struct PetToyEngine: Sendable {
             }
         }
 
-        // Bounce off open window tops for realistic desktop interaction
-        if kind == .ball && velocity.dy <= 0 {
+        // Land / bounce on shelves and open window tops for both balls and treats
+        if velocity.dy <= 0 {
             let cx = center.x
+            var landedTopY: CGFloat?
             for surface in perchSurfaces {
                 let topY = surface.maxY
                 guard topY > screenBounds.minY + 12, topY <= maxY else { continue }
                 guard cx >= surface.minX + 6 && cx <= surface.maxX - 6 else { continue }
                 if prevY >= topY - 4 && position.y <= topY {
-                    position.y = topY
-                    if abs(velocity.dy) > 95 {
-                        velocity.dy = -velocity.dy * restitution
-                        squashY = 0.72
-                        events.append(.bounced)
+                    if let existing = landedTopY {
+                        landedTopY = max(existing, topY)
                     } else {
-                        velocity.dy = 0
-                        velocity.dx *= pow(0.95, fdt * 60)
+                        landedTopY = topY
                     }
-                    return events
                 }
+            }
+            if let topY = landedTopY {
+                position.y = topY
+                if abs(velocity.dy) > 95 {
+                    velocity.dy = -velocity.dy * restitution
+                    squashY = (kind == .ball) ? 0.72 : 0.86
+                    events.append(.bounced)
+                } else {
+                    velocity.dy = 0
+                    let friction: CGFloat = (kind == .ball) ? 0.95 : 0.72
+                    velocity.dx *= pow(friction, fdt * 60)
+                    if abs(velocity.dx) < 8 {
+                        velocity.dx = 0
+                    }
+                }
+                return events
             }
         }
 

@@ -68,12 +68,17 @@ final class PlaygroundSimulation {
         self.liveActivityEnabled = LiveActivityManager.shared.isActive
     }
 
+    private func scaledToySize(for petSize: CGFloat) -> CGFloat {
+        max(18, min(52, petSize * 0.25))
+    }
+
     func applySettings(_ settings: PetSettings) {
         engine.petSize = settings.petSize
         engine.movementSpeed = settings.movementSpeed
         engine.behaviorMode = settings.behaviorMode
         engine.perchOnWindows = settings.isPerchOnWindowsEnabled
         engine.autonomousLiving = settings.isAutonomousLivingEnabled
+        activeToy?.size = scaledToySize(for: settings.petSize)
         hapticsEnabled = settings.isHapticsEnabled
         if settings.behaviorMode != .followMouse {
             touchTarget = nil
@@ -109,11 +114,13 @@ final class PlaygroundSimulation {
         let startY = kind == .ball ? h * 0.72 : h * 0.55
         let vx: CGFloat = kind == .ball ? (Bool.random() ? 240 : -240) : 0
         let vy: CGFloat = kind == .ball ? 120 : 0
+        let toySize = scaledToySize(for: engine.petSize)
         var toy = PetToyEngine(
             kind: kind,
             position: CGPoint(x: startX, y: startY),
             velocity: CGVector(dx: vx, dy: vy),
-            screenBounds: engine.screenBounds
+            screenBounds: engine.screenBounds,
+            size: toySize
         )
         toy.perchSurfaces = engine.perchSurfaces
         activeToy = toy

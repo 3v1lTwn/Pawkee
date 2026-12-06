@@ -360,4 +360,26 @@ struct PetBehaviorEngineTests {
         #expect(engine.state == .sleeping)
         #expect(engine.position.y == shelf.maxY)
     }
+
+    @Test("Treat dropped above a shelf lands and stays perched on the shelf instead of falling through")
+    func treatLandsAndStaysOnShelf() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 700)
+        let shelf = CGRect(x: 18, y: 200, width: 180, height: 20)
+        var treat = PetToyEngine(
+            kind: .treat,
+            position: CGPoint(x: 90, y: 310),
+            velocity: .zero,
+            screenBounds: bounds,
+            size: 22
+        )
+        treat.perchSurfaces = [shelf]
+
+        for _ in 0..<120 {
+            _ = treat.step(dt: 1.0 / 60.0)
+        }
+
+        #expect(treat.isActive)
+        #expect(abs(treat.position.y - shelf.maxY) < 0.5)
+        #expect(treat.size == 22)
+    }
 }
