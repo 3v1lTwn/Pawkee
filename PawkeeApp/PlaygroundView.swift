@@ -308,6 +308,11 @@ struct PlaygroundView: View {
 
     var body: some View {
         ZStack {
+            // Live PiP host layer placed cleanly behind the Playground so iOS allows automatic Home Screen floating!
+            PiPHostView()
+                .frame(width: 240, height: 110)
+                .allowsHitTesting(false)
+
             // Optional user wallpaper behind the interactive canvas
             if let customWallpaper {
                 customWallpaper
@@ -317,69 +322,73 @@ struct PlaygroundView: View {
                     .overlay(Color.black.opacity(0.18))
             }
 
-            GeometryReader { geo in
-                TimelineView(.animation) { timeline in
-                    Canvas { ctx, size in
-                        if customWallpaper == nil {
-                            drawRoomBackdrop(in: &ctx, size: size, theme: theme)
-                        }
-                        drawShelves(in: &ctx, size: size, shelves: sim.engine.perchSurfaces, theme: theme)
+            // VStack guarantees the pet floor is ALWAYS cleanly above the bottom action dock!
+            VStack(spacing: 0) {
+                ZStack(alignment: .top) {
+                    GeometryReader { geo in
+                        TimelineView(.animation) { timeline in
+                            Canvas { ctx, size in
+                                if customWallpaper == nil {
+                                    drawRoomBackdrop(in: &ctx, size: size, theme: theme)
+                                }
+                                drawShelves(in: &ctx, size: size, shelves: sim.engine.perchSurfaces, theme: theme)
 
-                        if let toy = sim.activeToy, toy.isActive {
-                            PawkeeRenderer.drawToy(in: &ctx, toy: toy, viewHeight: size.height)
-                        }
+                                if let toy = sim.activeToy, toy.isActive {
+                                    PawkeeRenderer.drawToy(in: &ctx, toy: toy, viewHeight: size.height)
+                                }
 
-                        drawPet(in: &ctx, size: size)
+                                drawPet(in: &ctx, size: size)
 
-                        for p in sim.particles {
-                            let prog = min(1, p.age / p.maxAge)
-                            let py = size.height - p.y - CGFloat(prog * 52)
-                            var pCtx = ctx
-                            pCtx.opacity = max(0, 1 - prog)
-                            pCtx.draw(Text(p.symbol).font(.system(size: 24)), at: CGPoint(x: p.x, y: py))
-                        }
-                    }
-                    .onChange(of: timeline.date) { _, newDate in
-                        sim.step(at: newDate, settings: store.settings, store: store)
-                    }
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            sim.handleDragChanged(location: value.location, viewHeight: geo.size.height, settings: store.settings)
-                        }
-                        .onEnded { value in
-                            if hypot(value.translation.width, value.translation.height) < 8 {
-                                sim.handleTap(location: value.location, viewHeight: geo.size.height, settings: store.settings)
+                                for p in sim.particles {
+                                    let prog = min(1, p.age / p.maxAge)
+                                    let py = size.height - p.y - CGFloat(prog * 52)
+                                    var pCtx = ctx
+                                    pCtx.opacity = max(0, 1 - prog)
+                                    pCtx.draw(Text(p.symbol).font(.system(size: 24)), at: CGPoint(x: p.x, y: py))
+                                }
                             }
-                            sim.handleDragEnded(settings: store.settings)
+                            .onChange(of: timeline.date) { _, newDate in
+                                sim.step(at: newDate, settings: store.settings, store: store)
+                            }
                         }
-                )
-                .onAppear {
-                    sim.applySettings(store.settings)
-                    sim.updateBounds(geo.size)
-                }
-                .onChange(of: geo.size) { _, newSize in
-                    sim.updateBounds(newSize)
-                }
-                .onChange(of: store.settings) { _, newSettings in
-                    sim.applySettings(newSettings)
-                }
-            }
-            .ignoresSafeArea(edges: .top)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    sim.handleDragChanged(location: value.location, viewHeight: geo.size.height, settings: store.settings)
+                                }
+                                .onEnded { value in
+                                    if hypot(value.translation.width, value.translation.height) < 8 {
+                                        sim.handleTap(location: value.location, viewHeight: geo.size.height, settings: store.settings)
+                                    }
+                                    sim.handleDragEnded(settings: store.settings)
+                                }
+                        )
+                        .onAppear {
+                            sim.applySettings(store.settings)
+                            sim.updateBounds(geo.size)
+                            pipManager.prepare(profile: store.selectedProfile, store: store)
+                        }
+                        .onChange(of: geo.size) { _, newSize in
+                            sim.updateBounds(newSize)
+                        }
+                        .onChange(of: store.settings) { _, newSettings in
+                            sim.applySettings(newSettings)
+                            pipManager.updatePet(profile: store.selectedProfile, store: store)
+                        }
+                    }
 
-            // Floating HUD Overlay (Top Status + Bottom Glass Dock)
-            VStack {
-                topHudBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    topHudBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                }
 
-                Spacer()
-
+                // Dedicated dock tray below the floor — NEVER obscures the pet, ball, or treats!
                 bottomGlassDock
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(red: 0.09, green: 0.08, blue: 0.13))
             }
         }
         .onChange(of: wallpaperItem) { _, item in
@@ -546,40 +555,47 @@ struct PlaygroundView: View {
                     endPoint: CGPoint(x: size.width, y: size.height)
                 )
             )
-            // Soft sunlit window arch in background
-            let winW = min(size.width * 0.46, 200)
-            let winH = min(size.height * 0.28, 220)
+            // Subtle sunlit window with panes in upper-left background
+            let winW = min(size.width * 0.42, 168)
+            let winH = min(size.height * 0.24, 150)
             let winRect = CGRect(x: size.width * 0.5 - winW * 0.5, y: size.height * 0.14, width: winW, height: winH)
-            let winPath = Path(roundedRect: winRect, cornerRadius: winW * 0.5)
+            let winPath = Path(roundedRect: winRect, cornerRadius: 16)
             ctx.fill(
                 winPath,
                 with: .linearGradient(
                     Gradient(colors: [
-                        Color(red: 0.99, green: 0.72, blue: 0.48).opacity(0.28),
-                        Color(red: 0.95, green: 0.48, blue: 0.52).opacity(0.14)
+                        Color(red: 0.99, green: 0.72, blue: 0.48).opacity(0.24),
+                        Color(red: 0.72, green: 0.42, blue: 0.56).opacity(0.14)
                     ]),
                     startPoint: CGPoint(x: winRect.midX, y: winRect.minY),
                     endPoint: CGPoint(x: winRect.midX, y: winRect.maxY)
                 )
             )
-            ctx.stroke(winPath, with: .color(.white.opacity(0.14)), lineWidth: 2)
+            // Window crossbars
+            var panes = Path()
+            panes.move(to: CGPoint(x: winRect.midX, y: winRect.minY))
+            panes.addLine(to: CGPoint(x: winRect.midX, y: winRect.maxY))
+            panes.move(to: CGPoint(x: winRect.minX, y: winRect.midY))
+            panes.addLine(to: CGPoint(x: winRect.maxX, y: winRect.midY))
+            ctx.stroke(panes, with: .color(.white.opacity(0.16)), lineWidth: 2)
+            ctx.stroke(winPath, with: .color(.white.opacity(0.20)), lineWidth: 2.5)
 
-            // Warm hardwood floor + rug
-            let floorH: CGFloat = 78
+            // Warm hardwood floor + rug right under the pet's paws!
+            let floorH: CGFloat = 26
             let floorRect = CGRect(x: 0, y: size.height - floorH, width: size.width, height: floorH)
             ctx.fill(
                 Path(floorRect),
                 with: .linearGradient(
-                    Gradient(colors: [Color(red: 0.22, green: 0.15, blue: 0.12), Color(red: 0.14, green: 0.10, blue: 0.08)]),
+                    Gradient(colors: [Color(red: 0.34, green: 0.23, blue: 0.16), Color(red: 0.22, green: 0.15, blue: 0.10)]),
                     startPoint: CGPoint(x: 0, y: floorRect.minY),
                     endPoint: CGPoint(x: 0, y: floorRect.maxY)
                 )
             )
-            ctx.fill(Path(CGRect(x: 0, y: floorRect.minY, width: size.width, height: 2)), with: .color(.white.opacity(0.14)))
+            ctx.fill(Path(CGRect(x: 0, y: floorRect.minY, width: size.width, height: 2)), with: .color(.white.opacity(0.16)))
 
             // Soft oval rug
-            let rugRect = CGRect(x: size.width * 0.18, y: size.height - 64, width: size.width * 0.64, height: 26)
-            ctx.fill(Path(ellipseIn: rugRect), with: .color(Color(red: 0.85, green: 0.55, blue: 0.42).opacity(0.26)))
+            let rugRect = CGRect(x: size.width * 0.20, y: size.height - 20, width: size.width * 0.60, height: 14)
+            ctx.fill(Path(ellipseIn: rugRect), with: .color(Color(red: 0.88, green: 0.58, blue: 0.44).opacity(0.32)))
 
         case .midnight:
             ctx.fill(
